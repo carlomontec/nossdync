@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use nalgebra::DVector;
 use nossdync_core::{
     integrate_leapfrog, parse_dof_str, parse_inp_file, parse_matrix_str,
-    parse_multisolver_json_str, write_simulation_frd, BoundaryMassStrategy, CalculixFeModel,
-    CmsConfig, ContactElement, ContactNodeSpec, DampingModel, ElementType, FrdExportConfig,
-    LeapfrogConfig, ShiftInvertLanczosSolver, SparseLdltBackend, StaticNormalGap, ZeroForcing,
+    parse_multisolver_json_str, write_simulation_frd, CalculixFeModel, CmsConfig, ContactElement,
+    ContactNodeSpec, DampingModel, ElementType, FrdExportConfig, LeapfrogConfig,
+    ShiftInvertLanczosSolver, SparseLdltBackend, StaticNormalGap, ZeroForcing,
 };
 
 fn temp_test_dir(name: &str) -> PathBuf {
@@ -281,9 +281,8 @@ fn end_to_end_calculix_cms_leapfrog_frd() {
             &CmsConfig {
                 n_modes: 12,
                 shift: 0.0,
-                boundary_mass: BoundaryMassStrategy::CondenseToInternal,
+                rbm_tol: 1e-6,
                 damping: DampingModel::Modal { zeta: 0.01 },
-                orth_tol: 1e-10,
             },
             &backend,
             &eig,
@@ -344,6 +343,72 @@ fn end_to_end_calculix_cms_leapfrog_frd() {
     assert!(frd_str.contains(" -4  VELO"));
     assert!(frd_str.contains(" -5  ALL         4    2    0    0    1ALL"));
     assert!(frd_str.ends_with("    9999\n"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_declarative_case_json() {
+    let dir = temp_test_dir("case_json");
+    let inp = "\
+*NODE
+1, 0.0, 0.0, 0.0
+2, 1.0, 0.0, 0.0
+*ELEMENT, TYPE=B31
+1, 1, 2
+*NSET, NSET=NCONT
+1
+*NSET, NSET=NLOAD
+2
+*BOUNDARY
+1, 2, 3, 0.0
+2, 2, 3, 0.0
+";
+    fs::write(dir.join("m.inp"), inp).unwrap();
+    fs::write(dir.join("m.dof"), "1.1 2.1\n").unwrap();
+    fs::write(dir.join("m.sti"), "1 1 100.0\n1 2 -100.0\n2 2 100.0\n").unwrap();
+    fs::write(dir.join("m.mas"), "1 1 0.5\n2 2 0.5\n").unwrap();
+
+    // Actually node 1 needs all 3 DOFs for 3D contact; let's use a 2-node 3D model without constraining 1.2, 1.3.
+    let inp3d = "\
+*NODE
+1, 0.0, 0.0, 0.0
+2, 1.0, 0.0, 0.0
+*ELEMENT, TYPE=B31
+1, 1, 2
+*NSET, NSET=NCONT
+1
+*NSET, NSET=NLOAD
+2
+*BOUNDARY
+2, 2, 3, 0.0
+";
+    fs::write(dir.join("m.inp"), inp3d).unwrap();
+    fs::write(dir.join("m.dof"), "1.1 1.2 1.3 2.1\n").unwrap();
+    fs::write(
+        dir.join("m.sti"),
+        "1 1 100.0\n1 4 -100.0\n4 4 100.0\n2 2 50.0\n3 3 50.0\n",
+    )
+    .unwrap();
+    fs::write(dir.join("m.mas"), "1 1 0.5\n2 2 0.5\n3 3 0.5\n4 4 0.5\n").unwrap();
+
+    let case_json = r#"{
+        "job_name": "test_case",
+        "input": { "inp": "m.inp", "dof": "m.dof", "sti": "m.sti", "mas": "m.mas" },
+        "cms": { "n_modes": 1 },
+        "contacts": [{ "nset": "NCONT", "normal": [1.0, 0.0, 0.0], "friction_coeff": 0.2, "initial_gap": 0.001 }],
+        "forcing": [{ "type": "constant", "nset": "NLOAD", "dof": 1, "amplitude": -10.0 }],
+        "integration": { "t_end": 0.2, "dt": "auto", "cfl_factor": 0.4, "n_frames": 20 },
+        "output": { "frd": "out.frd", "csv_summary": "out.csv" }
+    }"#;
+    let case_path = dir.join("case.json");
+    fs::write(&case_path, case_json).unwrap();
+
+    let report = nossdync_core::run_case_file(&case_path).unwrap();
+    assert_eq!(report.job_name, "test_case");
+    assert!(report.peak_normal_force > 1.0);
+    assert!(dir.join("out.frd").exists());
+    assert!(dir.join("out.csv").exists());
 
     let _ = fs::remove_dir_all(&dir);
 }

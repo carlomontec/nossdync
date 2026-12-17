@@ -1,4 +1,5 @@
 pub mod calculix;
+pub mod case;
 pub mod cms;
 pub mod contact;
 pub mod error;
@@ -16,9 +17,13 @@ pub use calculix::{
     matrix::{parse_dof_file, parse_dof_str, parse_matrix_file, parse_matrix_str, DofId, DofMap},
     CalculixFeModel,
 };
+pub use case::{
+    load_case_file, run_case_file, CaseCmsSpec, CaseContactGroup, CaseEigensolverKind,
+    CaseForcingSpec, CaseInput, CaseIntegrationSpec, CaseOutputSpec, CaseRunReport,
+    CaseSolverKind, CaseSpec, ForcingWaveform, FrequencySpec, TimeStepSpec,
+};
 pub use cms::{
-    build_massless_boundary_cms, BoundaryMassStrategy, CmsConfig, CmsRom, ContactNodeSpec,
-    DampingModel,
+    build_massless_boundary_cms, CmsConfig, CmsRom, ContactNodeSpec, DampingModel,
 };
 pub use contact::{ContactSolverConfig, ContactSolverMethod, ContactSolverWorkspace};
 pub use error::NossdyncError;

@@ -9,7 +9,7 @@ use crate::error::NossdyncError;
 use crate::sparse::{CooMatrix, CscMatrix, CsrMatrix};
 
 #[derive(Debug, Clone)]
-enum JsonValue {
+pub(crate) enum JsonValue {
     Null,
     Bool(bool),
     Number(f64),
@@ -19,50 +19,55 @@ enum JsonValue {
 }
 
 impl JsonValue {
-    fn as_object(&self) -> Option<&BTreeMap<String, JsonValue>> {
+    pub(crate) fn as_object(&self) -> Option<&BTreeMap<String, JsonValue>> {
         match self {
             Self::Object(o) => Some(o),
             _ => None,
         }
     }
 
-    fn as_array(&self) -> Option<&[JsonValue]> {
+    pub(crate) fn as_array(&self) -> Option<&[JsonValue]> {
         match self {
             Self::Array(a) => Some(a),
             _ => None,
         }
     }
 
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(s) => Some(s),
             _ => None,
         }
     }
 
-    fn as_f64(&self) -> Option<f64> {
+    pub(crate) fn as_f64(&self) -> Option<f64> {
         match self {
             Self::Number(n) => Some(*n),
             _ => None,
         }
     }
 
-    fn as_u64(&self) -> Option<u64> {
+    pub(crate) fn as_u64(&self) -> Option<u64> {
         self.as_f64()
             .filter(|&n| n >= 0.0 && n.fract() == 0.0)
             .map(|n| n as u64)
     }
 
-    fn as_usize(&self) -> Option<usize> {
+    pub(crate) fn as_usize(&self) -> Option<usize> {
         self.as_u64().map(|n| n as usize)
     }
 
-    fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(b) => Some(*b),
             _ => None,
         }
     }
+}
+
+pub(crate) fn parse_json_str(input: &str) -> Result<JsonValue, NossdyncError> {
+    let mut parser = JsonParser::new(input);
+    parser.parse_value()
 }
 
 struct JsonParser<'a> {

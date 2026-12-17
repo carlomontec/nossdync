@@ -1,9 +1,10 @@
+use std::path::Path;
 use std::time::Instant;
 
 use nalgebra::{DMatrix, DVector};
 use nossdync_core::{
-    integrate_leapfrog, ContactElement, LeapfrogConfig, MasslessBoundaryModel, StaticNormalGap,
-    ZeroForcing,
+    integrate_leapfrog, run_case_file, ContactElement, LeapfrogConfig, MasslessBoundaryModel,
+    StaticNormalGap, ZeroForcing,
 };
 
 fn build_bouncing_bar(n_elem: usize) -> MasslessBoundaryModel {
@@ -48,7 +49,7 @@ fn build_bouncing_bar(n_elem: usize) -> MasslessBoundaryModel {
     }
 }
 
-fn main() {
+fn run_bouncing_bar() {
     let n_elem = 40;
     let n_steps = 10_000;
     let dt = 0.0003; // t_end = 3.0
@@ -105,9 +106,80 @@ fn main() {
     let steps_per_sec = (n_steps as f64) / elapsed.as_secs_f64();
 
     println!("nossdync 1D Bouncing Bar Benchmark (N={n_elem}, steps={n_steps}, dt={dt})");
-    println!("  Elapsed:            {:.3} ms ({:.0} steps/s)", elapsed.as_secs_f64() * 1e3, steps_per_sec);
-    println!("  Contact iterations: {} total (max {} / step)", res.total_contact_iters, res.max_contact_iters);
+    println!(
+        "  Elapsed:            {:.3} ms ({:.0} steps/s)",
+        elapsed.as_secs_f64() * 1e3,
+        steps_per_sec
+    );
+    println!(
+        "  Contact iterations: {} total (max {} / step)",
+        res.total_contact_iters, res.max_contact_iters
+    );
     println!("  Contact window:     [{t_onset:.4}, {t_sep:.4}] (exact: [0.2000, 2.2000])");
     println!("  Mean impact force:  {mean_force:.5} (exact: 1.00000)");
     println!("  Energy drift:       {e_err_pct:.4}%");
+}
+
+fn run_case(path: &Path) {
+    let report = run_case_file(path).unwrap_or_else(|e| {
+        eprintln!("Error running case {}: {e}", path.display());
+        std::process::exit(1);
+    });
+    println!(
+        "nossdync Case '{}' ({} nodes, {} active DOFs -> {}i + {}b)",
+        report.job_name,
+        report.n_nodes,
+        report.n_active_dofs,
+        report.n_internal_red,
+        report.n_boundary
+    );
+    println!("  FE import:                       {:.2} ms", report.load_ms);
+    println!("  CMS_ROM build:                   {:.2} ms", report.cms_ms);
+    println!("  1st free bending freq:           {:.2} Hz", report.f1_free_hz);
+    println!(
+        "  Reduced max modal freq:          {:.1} Hz (dt={:.3e} s, steps={})",
+        report.f_max_red_hz, report.dt, report.n_steps
+    );
+    println!(
+        "  Leapfrog integration:            {:.2} ms ({:.0} steps/s)",
+        report.sim_ms,
+        (report.n_steps as f64) / (report.sim_ms * 1e-3)
+    );
+    println!(
+        "  Contact iterations:              {} total (max {} / step)",
+        report.total_contact_iters, report.max_contact_iters
+    );
+    println!(
+        "  Min normal displacement:         {:.4} mm",
+        report.min_normal_disp * 1e3
+    );
+    println!(
+        "  Peak normal / tangential force:  {:.2} N / {:.2} N",
+        report.peak_normal_force, report.peak_tangential_force
+    );
+    if let Some(ref frd) = report.frd_path {
+        println!(
+            "  Exported .frd ({} frames):       {}",
+            report.n_frames,
+            frd.display()
+        );
+    }
+    if let Some(ref csv) = report.csv_path {
+        println!("  Exported .csv summary:           {}", csv.display());
+    }
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("run") => {
+            let case_path = args.next().unwrap_or_else(|| {
+                eprintln!("Usage: nossdync-cli run <case.json>");
+                std::process::exit(2);
+            });
+            run_case(Path::new(&case_path));
+        }
+        Some("cantilever") => run_case(Path::new("examples/cantilever_beam/case.json")),
+        _ => run_bouncing_bar(),
+    }
 }

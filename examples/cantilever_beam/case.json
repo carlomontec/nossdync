@@ -1,0 +1,51 @@
+{
+  "job_name": "cantilever_beam",
+  "input": {
+    "inp": "beam.inp",
+    "dof": "beam.dof",
+    "sti": "beam.sti",
+    "mas": "beam.mas"
+  },
+  "cms": {
+    "n_modes": 15,
+    "shift": 0.0,
+    "damping": { "type": "modal", "zeta": 0.01 },
+    "solver": "sparse_ldlt",
+    "eigensolver": "shift_invert_lanczos"
+  },
+  "contacts": [
+    {
+      "nset": "NCONTACT",
+      "normal": [0.0, 0.0, 1.0],
+      "friction_coeff": 0.3,
+      "preload_normal": 0.0,
+      "initial_gap": 0.00025
+    }
+  ],
+  "forcing": [
+    {
+      "type": "harmonic",
+      "nset": "NLOAD",
+      "dof": 3,
+      "amplitude": 200.0,
+      "frequency_hz": "auto_f1"
+    }
+  ],
+  "integration": {
+    "t_end": 0.05,
+    "dt": "auto",
+    "cfl_factor": 0.4,
+    "n_frames": 200,
+    "contact_solver": {
+      "method": "pgs",
+      "max_iter": 500,
+      "tol": 1e-8
+    }
+  },
+  "output": {
+    "frd": "beam_nossdync.frd",
+    "include_forces": true,
+    "include_velocities": false,
+    "csv_summary": "contact_history.csv"
+  }
+}

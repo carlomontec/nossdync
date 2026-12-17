@@ -1,2 +1,9 @@
 /target
 .DS_Store
+*.frd
+*.cvg
+*.dat
+*.sta
+*.12d
+contact_history.csv
+examples/cantilever_beam/beam.json

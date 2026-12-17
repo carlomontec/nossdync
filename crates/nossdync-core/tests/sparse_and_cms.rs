@@ -1,10 +1,9 @@
 use nalgebra::{DMatrix, DVector};
 use nossdync_core::{
-    build_massless_boundary_cms, integrate_leapfrog, BoundaryMassStrategy, CmsConfig,
-    ContactElement, ContactNodeSpec, CooMatrix, CscMatrix, DampingModel, DenseCholeskyBackend,
-    DenseEigenSolver, DenseLuBackend, GeneralizedEigensolver, LeapfrogConfig, MatrixSymmetry,
-    ShiftInvertLanczosSolver, SparseFactorization, SparseLdltBackend, SparseSolverBackend,
-    StaticNormalGap, ZeroForcing,
+    build_massless_boundary_cms, integrate_leapfrog, CmsConfig, ContactElement, ContactNodeSpec,
+    CooMatrix, CscMatrix, DampingModel, DenseCholeskyBackend, DenseEigenSolver, DenseLuBackend,
+    GeneralizedEigensolver, LeapfrogConfig, MatrixSymmetry, ShiftInvertLanczosSolver,
+    SparseFactorization, SparseLdltBackend, SparseSolverBackend, StaticNormalGap, ZeroForcing,
 };
 
 fn build_3d_chain_km(n_nodes: usize, k_axial: f64, k_trans: f64, dm: f64) -> (CscMatrix, CscMatrix) {
@@ -148,13 +147,12 @@ fn cms_rom_exact_static_compliance_and_bouncing_bar() {
     let boundary_dofs = vec![0, 1, 2];
 
     let backend = SparseLdltBackend;
-    let eigensolver = ShiftInvertLanczosSolver::new(&backend);
+    let eigensolver = DenseEigenSolver;
     let config = CmsConfig {
         n_modes: 30,
         shift: 0.0,
-        boundary_mass: BoundaryMassStrategy::CondenseToInternal,
+        rbm_tol: 1e-6,
         damping: DampingModel::None,
-        orth_tol: 1e-10,
     };
 
     let rom = build_massless_boundary_cms(
@@ -168,20 +166,44 @@ fn cms_rom_exact_static_compliance_and_bouncing_bar() {
     )
     .unwrap();
 
-    // 1. Verify exact static boundary compliance (Schur complement S_bb = K_bb - K_bi K_ii^{-1} K_ib):
-    // Since bar is free at the far end (node n_elem), K_ii^{-1} K_ib = -1 => S_bb is zero on rigid mode,
-    // wait: for a free-free bar, S_bb * [1,0,0] = 0! Let's check S_red == S_full!
-    let k_ii_inv_k_ib = nalgebra::Cholesky::new(rom.model.k_ii.clone())
+    // 1. Verify constrained static compliance G_bb_red == G_bb_full on a grounded bar:
+    let mut k_grounded = k_full.clone();
+    let mut g_coo = CooMatrix::new(k_full.nrows, k_full.ncols);
+    for d in 0..3 {
+        g_coo.push(3 * n_elem + d, 3 * n_elem + d, 100.0);
+    }
+    k_grounded = k_grounded.add_scaled(1.0, &g_coo.to_csc().unwrap(), 1.0).unwrap();
+    let rom_g = build_massless_boundary_cms(
+        &k_grounded,
+        &m_full,
+        &boundary_dofs,
+        &contacts,
+        &CmsConfig {
+            n_modes: 15,
+            ..Default::default()
+        },
+        &backend,
+        &eigensolver,
+    )
+    .unwrap();
+    let s_red = &rom_g.model.k_bb
+        - &rom_g.model.k_bi
+            * nalgebra::Cholesky::new(rom_g.model.k_ii.clone())
+                .unwrap()
+                .solve(&rom_g.model.k_ib);
+    let g_red = nalgebra::Cholesky::new(s_red).unwrap().solve(&DMatrix::identity(3, 3));
+    let k_g_dense = k_grounded.to_dense();
+    let g_full = nalgebra::Cholesky::new(k_g_dense)
         .unwrap()
-        .solve(&rom.model.k_ib);
-    let s_red = &rom.model.k_bb - &rom.model.k_bi * k_ii_inv_k_ib;
+        .solve(&DMatrix::identity(k_grounded.nrows, k_grounded.nrows));
+    let g_bb_full = g_full.view((0, 0), (3, 3)).into_owned();
     assert!(
-        s_red.norm() < 1e-10,
-        "free-free bar Schur complement should be ~0, got {}",
-        s_red.norm()
+        (&g_red - &g_bb_full).norm() < 1e-10,
+        "MacNeal ROM static compliance mismatch: {}",
+        (&g_red - &g_bb_full).norm()
     );
 
-    // 2. Verify CondenseToInternal preserves total axial mass = 1.0!
+    // 2. Verify free-free MacNeal ROM preserves total axial mass = 1.0!
     let mut u_full = DVector::zeros(3 * n_nodes);
     for i in 0..n_nodes {
         u_full[3 * i] = -1.0; // rigid-body unit velocity in -x
@@ -264,7 +286,7 @@ fn cms_rom_local_contact_frame_rotation() {
     let backend = SparseLdltBackend;
     let eig = DenseEigenSolver;
     let cfg = CmsConfig {
-        n_modes: 8,
+        n_modes: 9,
         ..Default::default()
     };
 
