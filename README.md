@@ -8,7 +8,7 @@ Authored by **Dr. Carlo Monjaraz-Tec** under the Apache-2.0 License.
 
 ## Scientific Foundation & Positioning
 
-`nossdync` is inspired by and endorses [`NLstep`](https://github.com/maltekrack/NLstep) (Krack & Gross; [ResearchGate #419250189](https://www.researchgate.net/publication/419250189_NLstep_-_an_Open_Source_tool_for_simulating_structural_dynamic_contact_problems)) and builds directly on the massless-boundary Component Mode Synthesis formulation introduced in Monjaraz-Tec, Gross, & Krack (2022). Implemented as a self-contained, open-source Apache-2.0 Rust toolchain with no MATLAB runtime or proprietary solver dependencies, `nossdync` pairs directly with open-source CalculiX (`CalculiX-CrunchiX-MultiSolver`, `CalculiX-GraphiX-GLFW`, `calculix-mcp-rs`) while providing zero-allocation time integration, multi-threaded parameter sweeps, declarative JSON case execution, and upcoming Python/MCP interfaces.
+`nossdync` is inspired by and endorses [`NLstep`](https://github.com/maltekrack/NLstep) (Krack & Gross; [arXiv:2612.18199](https://arxiv.org/abs/2612.18199)) and builds directly on the massless-boundary Component Mode Synthesis formulation introduced in Monjaraz-Tec, Gross, & Krack (2022). Implemented as a self-contained, open-source Apache-2.0 Rust toolchain with no MATLAB runtime or proprietary solver dependencies, `nossdync` pairs directly with open-source CalculiX (`CalculiX-CrunchiX-MultiSolver`, `CalculiX-GraphiX-GLFW`, `calculix-mcp-rs`) while providing zero-allocation time integration, multi-threaded parameter sweeps, declarative JSON case execution, and upcoming Python/MCP interfaces.
 
 ## Overview
 
@@ -33,7 +33,7 @@ cargo run --release -p nossdync-cli -- run examples/cantilever_beam/case.json
 
 ## References
 
-1. Krack, M., & Gross, J. *NLstep — an Open Source tool for simulating structural dynamic contact problems.* https://github.com/maltekrack/NLstep ([ResearchGate](https://www.researchgate.net/publication/419250189_NLstep_-_an_Open_Source_tool_for_simulating_structural_dynamic_contact_problems))
+1. Krack, M., & Gross, J. *NLstep — an Open Source tool for simulating structural dynamic contact problems.* https://github.com/maltekrack/NLstep ([arXiv:2612.18199](https://arxiv.org/abs/2612.18199))
 2. Monjaraz-Tec, C. D., Gross, J., & Krack, M. (2022). *A massless boundary component mode synthesis method for elastodynamic contact problems.* Computers & Structures, 260, 106698. https://doi.org/10.1016/j.compstruc.2021.106698
 3. Acary, V., & Brogliato, B. (2008). *Numerical Methods for Nonsmooth Dynamical Systems: Applications in Mechanics and Electronics.* Springer.
 4. Chung, J., & Hulbert, G. M. (1993). *A time integration algorithm for structural dynamics with improved numerical dissipation: the generalized-$\alpha$ method.* Journal of Applied Mechanics, 60(2), 371–375.
