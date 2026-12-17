@@ -4,6 +4,8 @@
 
 Authored by **Dr. Carlo Monjaraz-Tec** under the Apache-2.0 License.
 
+> **Development Note**: This codebase is developed with AI-assisted coding via **Gemini 4 Neon** in **Antigravity**.
+
 ## Scientific Foundation & Positioning
 
 `nossdync` is inspired by and endorses [`NLstep`](https://github.com/maltekrack/NLstep) (Krack & Gross; [ResearchGate #419250189](https://www.researchgate.net/publication/419250189_NLstep_-_an_Open_Source_tool_for_simulating_structural_dynamic_contact_problems)) and builds directly on the massless-boundary Component Mode Synthesis formulation introduced in Monjaraz-Tec, Gross, & Krack (2022). While implementing the underlying numerical methods from the published literature as a clean-room Apache-2.0 Rust codebase, `nossdync` explores native zero-allocation execution, multi-threaded parameter sweeps, Python/CLI interoperability, and integration with open-source CalculiX and AI-assisted (`MCP`) simulation workflows (`CalculiX-CrunchiX-MultiSolver`, `CalculiX-GraphiX-GLFW`, `calculix-mcp-rs`).
