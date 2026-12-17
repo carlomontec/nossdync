@@ -1,5 +1,9 @@
 use std::collections::VecDeque;
 
+use faer::linalg::solvers::Solve;
+use faer::sparse::linalg::solvers::{Llt, Lu};
+use faer::sparse::{SparseColMatRef, SymbolicSparseColMatRef};
+use faer::{Mat, Par, Side};
 use nalgebra::{Cholesky, DMatrix, DVector, SymmetricEigen, LU};
 
 use crate::error::NossdyncError;
@@ -904,6 +908,127 @@ impl SparseSolverBackend for SparseLdltBackend {
             l_values,
             d,
         })
+    }
+}
+
+/// Pure-Rust supernodal sparse direct solver backend powered by `faer`
+/// (AMD fill-reducing ordering + Rayon parallelism + SIMD kernels).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FaerSparseBackend;
+
+enum FaerFactorInner {
+    Llt(Llt<usize, f64>),
+    Lu(Lu<usize, f64>),
+}
+
+/// Factored sparse handle backed by `faer` (`Llt` for SPD, `Lu` for indefinite/unsymmetric).
+pub struct FaerSparseFactorization {
+    dim: usize,
+    inner: FaerFactorInner,
+}
+
+impl SparseFactorization for FaerSparseFactorization {
+    fn dim(&self) -> usize {
+        self.dim
+    }
+
+    fn solve_vec(&self, b: &DVector<f64>) -> Result<DVector<f64>, NossdyncError> {
+        if b.len() != self.dim {
+            return Err(NossdyncError::DimensionMismatch(format!(
+                "RHS length {}, expected {}",
+                b.len(),
+                self.dim
+            )));
+        }
+        let mut rhs = Mat::<f64>::from_fn(self.dim, 1, |r, _| b[r]);
+        match &self.inner {
+            FaerFactorInner::Llt(llt) => llt.solve_in_place(rhs.as_mut()),
+            FaerFactorInner::Lu(lu) => lu.solve_in_place(rhs.as_mut()),
+        }
+        Ok(DVector::from_fn(self.dim, |r, _| rhs[(r, 0)]))
+    }
+
+    fn solve_mat(&self, b: &DMatrix<f64>) -> Result<DMatrix<f64>, NossdyncError> {
+        if b.nrows() != self.dim {
+            return Err(NossdyncError::DimensionMismatch(format!(
+                "RHS rows {}, expected {}",
+                b.nrows(),
+                self.dim
+            )));
+        }
+        let ncols = b.ncols();
+        let mut rhs = Mat::<f64>::from_fn(self.dim, ncols, |r, c| b[(r, c)]);
+        match &self.inner {
+            FaerFactorInner::Llt(llt) => llt.solve_in_place(rhs.as_mut()),
+            FaerFactorInner::Lu(lu) => lu.solve_in_place(rhs.as_mut()),
+        }
+        Ok(DMatrix::from_fn(self.dim, ncols, |r, c| rhs[(r, c)]))
+    }
+}
+
+impl SparseSolverBackend for FaerSparseBackend {
+    type Factorization = FaerSparseFactorization;
+
+    fn name(&self) -> &'static str {
+        "faer(supernodal)"
+    }
+
+    fn factorize(
+        &self,
+        matrix: &CscMatrix,
+        symmetry: MatrixSymmetry,
+    ) -> Result<Self::Factorization, NossdyncError> {
+        if matrix.nrows != matrix.ncols {
+            return Err(NossdyncError::DimensionMismatch(format!(
+                "matrix is {}x{}, expected square",
+                matrix.nrows, matrix.ncols
+            )));
+        }
+        let n = matrix.nrows;
+        faer::set_global_parallelism(Par::rayon(0));
+
+        let inner = match symmetry {
+            MatrixSymmetry::SymmetricPositiveDefinite => {
+                // Extract lower triangle (r >= c) directly from sorted CSC without dense conversion.
+                let mut l_col_ptr = Vec::with_capacity(n + 1);
+                let mut l_row_idx = Vec::with_capacity(matrix.nnz() / 2 + n);
+                let mut l_values = Vec::with_capacity(matrix.nnz() / 2 + n);
+                l_col_ptr.push(0);
+                for c in 0..n {
+                    let start = matrix.col_ptr[c];
+                    let end = matrix.col_ptr[c + 1];
+                    let rows = &matrix.row_idx[start..end];
+                    let pos = rows.partition_point(|&r| r < c);
+                    for p in (start + pos)..end {
+                        l_row_idx.push(matrix.row_idx[p]);
+                        l_values.push(matrix.values[p]);
+                    }
+                    l_col_ptr.push(l_row_idx.len());
+                }
+                let sym = SymbolicSparseColMatRef::new_checked(n, n, &l_col_ptr, None, &l_row_idx);
+                let sp_mat = SparseColMatRef::new(sym, &l_values);
+                let llt = sp_mat
+                    .sp_cholesky(Side::Lower)
+                    .map_err(|_| NossdyncError::NotPositiveDefinite("faer LLT"))?;
+                FaerFactorInner::Llt(llt)
+            }
+            MatrixSymmetry::SymmetricIndefinite | MatrixSymmetry::Unsymmetric => {
+                let sym = SymbolicSparseColMatRef::new_checked(
+                    n,
+                    n,
+                    &matrix.col_ptr,
+                    None,
+                    &matrix.row_idx,
+                );
+                let sp_mat = SparseColMatRef::new(sym, &matrix.values);
+                let lu = sp_mat
+                    .sp_lu()
+                    .map_err(|_| NossdyncError::SingularMatrix("faer LU"))?;
+                FaerFactorInner::Lu(lu)
+            }
+        };
+
+        Ok(FaerSparseFactorization { dim: n, inner })
     }
 }
 

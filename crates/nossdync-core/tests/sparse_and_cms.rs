@@ -2,8 +2,9 @@ use nalgebra::{DMatrix, DVector};
 use nossdync_core::{
     build_massless_boundary_cms, integrate_leapfrog, CmsConfig, ContactElement, ContactNodeSpec,
     CooMatrix, CscMatrix, DampingModel, DenseCholeskyBackend, DenseEigenSolver, DenseLuBackend,
-    GeneralizedEigensolver, LeapfrogConfig, MatrixSymmetry, ShiftInvertLanczosSolver,
-    SparseFactorization, SparseLdltBackend, SparseSolverBackend, StaticNormalGap, ZeroForcing,
+    FaerSparseBackend, GeneralizedEigensolver, LeapfrogConfig, MatrixSymmetry,
+    ShiftInvertLanczosSolver, SparseFactorization, SparseLdltBackend, SparseSolverBackend,
+    StaticNormalGap, ZeroForcing,
 };
 
 fn build_3d_chain_km(n_nodes: usize, k_axial: f64, k_trans: f64, dm: f64) -> (CscMatrix, CscMatrix) {
@@ -320,4 +321,82 @@ fn cms_rom_local_contact_frame_rotation() {
     assert!((f_glob[0] - 10.0 * inv_sqrt2).abs() < 1e-12);
     assert!((f_glob[1] - 10.0 * inv_sqrt2).abs() < 1e-12);
     assert!(f_glob[2].abs() < 1e-12);
+}
+
+#[test]
+fn faer_backend_matches_dense_and_sparse_ldlt() {
+    let (mut k, m) = build_3d_chain_km(15, 120.0, 45.0, 0.25);
+    let mut g_coo = CooMatrix::new(k.nrows, k.ncols);
+    for d in 0..3 {
+        g_coo.push(3 * 14 + d, 3 * 14 + d, 100.0);
+    }
+    k = k.add_scaled(1.0, &g_coo.to_csc().unwrap(), 1.0).unwrap();
+
+    let faer_backend = FaerSparseBackend;
+    let chol_backend = DenseCholeskyBackend;
+    let lu_backend = DenseLuBackend;
+
+    // 1. SPD single + multi-RHS solve
+    let f_faer = faer_backend
+        .factorize(&k, MatrixSymmetry::SymmetricPositiveDefinite)
+        .unwrap();
+    let f_chol = chol_backend
+        .factorize(&k, MatrixSymmetry::SymmetricPositiveDefinite)
+        .unwrap();
+    let rhs = DVector::from_fn(k.nrows, |i, _| ((i * 11 + 5) % 17) as f64 - 8.0);
+    assert!((f_faer.solve_vec(&rhs).unwrap() - f_chol.solve_vec(&rhs).unwrap()).norm() < 1e-10);
+
+    let rhs_mat = DMatrix::from_fn(k.nrows, 5, |i, j| ((i + 2 * j) as f64).cos());
+    assert!(
+        (f_faer.solve_mat(&rhs_mat).unwrap() - f_chol.solve_mat(&rhs_mat).unwrap()).norm() < 1e-10
+    );
+
+    // 2. Indefinite shift-invert solve
+    let eig = DenseEigenSolver.solve_smallest(&k, &m, 4, 0.0).unwrap();
+    let sigma = 0.5 * (eig.eigenvalues[1] + eig.eigenvalues[2]);
+    let a_shift = k.add_scaled(1.0, &m, -sigma).unwrap();
+    let f_faer_indef = faer_backend
+        .factorize(&a_shift, MatrixSymmetry::SymmetricIndefinite)
+        .unwrap();
+    let f_lu = lu_backend
+        .factorize(&a_shift, MatrixSymmetry::SymmetricIndefinite)
+        .unwrap();
+    let x_faer = f_faer_indef.solve_vec(&rhs).unwrap();
+    let x_lu = f_lu.solve_vec(&rhs).unwrap();
+    assert!((&x_faer - &x_lu).norm() / x_lu.norm() < 1e-10);
+
+    // 3. 1-to-1 MacNeal CmsRom parity between FaerSparseBackend and SparseLdltBackend
+    let contacts = vec![ContactNodeSpec::new(
+        0,
+        [1.0, 0.0, 0.0],
+        ContactElement::new(0.25),
+    )];
+    let cfg = CmsConfig {
+        n_modes: 10,
+        ..Default::default()
+    };
+    let ldlt_backend = SparseLdltBackend;
+    let rom_faer = build_massless_boundary_cms(
+        &k,
+        &m,
+        &[0, 1, 2],
+        &contacts,
+        &cfg,
+        &faer_backend,
+        &ShiftInvertLanczosSolver::new(&faer_backend),
+    )
+    .unwrap();
+    let rom_ldlt = build_massless_boundary_cms(
+        &k,
+        &m,
+        &[0, 1, 2],
+        &contacts,
+        &cfg,
+        &ldlt_backend,
+        &ShiftInvertLanczosSolver::new(&ldlt_backend),
+    )
+    .unwrap();
+
+    assert!((&rom_faer.model.k_bb - &rom_ldlt.model.k_bb).norm() < 1e-9);
+    assert!((&rom_faer.model.k_ii - &rom_ldlt.model.k_ii).norm() < 1e-9);
 }

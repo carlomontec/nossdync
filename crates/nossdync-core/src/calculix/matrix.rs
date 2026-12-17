@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use crate::error::NossdyncError;
@@ -162,22 +163,28 @@ pub fn parse_matrix_str(
     content: &str,
     dof_map: Option<&DofMap>,
 ) -> Result<CscMatrix, NossdyncError> {
-    parse_matrix_str_with_label(content, dof_map, "<memory>")
+    parse_matrix_lines(content.lines().map(Ok), dof_map, "<memory>")
 }
 
 pub fn parse_matrix_file(
     path: &Path,
     dof_map: Option<&DofMap>,
 ) -> Result<CscMatrix, NossdyncError> {
-    let content = fs::read_to_string(path)?;
-    parse_matrix_str_with_label(&content, dof_map, &path.display().to_string())
+    let file = File::open(path)?;
+    let reader = BufReader::new(file);
+    let label = path.display().to_string();
+    parse_matrix_lines(reader.lines(), dof_map, &label)
 }
 
-fn parse_matrix_str_with_label(
-    content: &str,
+fn parse_matrix_lines<'a, I, S>(
+    lines: I,
     dof_map: Option<&DofMap>,
     file: &str,
-) -> Result<CscMatrix, NossdyncError> {
+) -> Result<CscMatrix, NossdyncError>
+where
+    I: Iterator<Item = std::io::Result<S>>,
+    S: AsRef<str>,
+{
     let mut is_mm = false;
     let mut mm_symmetric = false;
     let mut mm_header_read = false;
@@ -188,9 +195,10 @@ fn parse_matrix_str_with_label(
     let mut has_upper = false;
     let mut has_lower = false;
 
-    for (idx, raw_line) in content.lines().enumerate() {
+    for (idx, line_res) in lines.enumerate() {
         let line_no = idx + 1;
-        let trimmed = raw_line.trim();
+        let raw_line = line_res?;
+        let trimmed = raw_line.as_ref().trim();
         if trimmed.is_empty() || trimmed.starts_with("**") {
             continue;
         }

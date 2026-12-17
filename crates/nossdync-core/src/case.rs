@@ -16,7 +16,8 @@ use crate::error::NossdyncError;
 use crate::integrator::{integrate_leapfrog, LeapfrogConfig};
 use crate::model::{ContactElement, ExternalForcing, StaticNormalGap};
 use crate::sparse::{
-    DenseCholeskyBackend, DenseEigenSolver, ShiftInvertLanczosSolver, SparseLdltBackend,
+    DenseCholeskyBackend, DenseEigenSolver, FaerSparseBackend, ShiftInvertLanczosSolver,
+    SparseLdltBackend,
 };
 
 #[derive(Debug, Clone)]
@@ -34,6 +35,7 @@ pub enum CaseInput {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaseSolverKind {
+    Faer,
     SparseLdlt,
     DenseCholesky,
 }
@@ -251,7 +253,7 @@ pub fn load_case_file(path: &Path) -> Result<CaseSpec, NossdyncError> {
 
     // CMS
     let mut cms_cfg = CmsConfig::default();
-    let mut solver = CaseSolverKind::SparseLdlt;
+    let mut solver = CaseSolverKind::Faer;
     let mut eigensolver = CaseEigensolverKind::ShiftInvertLanczos;
     if let Some(cms_val) = root.get("cms") {
         let cms_obj = req_obj(cms_val, "cms")?;
@@ -281,6 +283,7 @@ pub fn load_case_file(path: &Path) -> Result<CaseSpec, NossdyncError> {
         }
         if let Some(s) = cms_obj.get("solver").and_then(|v| v.as_str()) {
             solver = match s.to_ascii_lowercase().as_str() {
+                "faer" => CaseSolverKind::Faer,
                 "sparse_ldlt" | "ldlt" => CaseSolverKind::SparseLdlt,
                 "dense_cholesky" | "cholesky" => CaseSolverKind::DenseCholesky,
                 other => return Err(j_err(format!("unknown solver '{other}'"))),
@@ -567,6 +570,16 @@ fn build_rom_with_selected_backends(
     cms: &CaseCmsSpec,
 ) -> Result<CmsRom, NossdyncError> {
     match (cms.solver, cms.eigensolver) {
+        (CaseSolverKind::Faer, CaseEigensolverKind::ShiftInvertLanczos) => {
+            let b = FaerSparseBackend;
+            let e = ShiftInvertLanczosSolver::new(&b);
+            fe.build_cms_rom(contact_specs, &cms.config, &b, &e)
+        }
+        (CaseSolverKind::Faer, CaseEigensolverKind::Dense) => {
+            let b = FaerSparseBackend;
+            let e = DenseEigenSolver;
+            fe.build_cms_rom(contact_specs, &cms.config, &b, &e)
+        }
         (CaseSolverKind::SparseLdlt, CaseEigensolverKind::ShiftInvertLanczos) => {
             let b = SparseLdltBackend;
             let e = ShiftInvertLanczosSolver::new(&b);

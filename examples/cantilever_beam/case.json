@@ -10,7 +10,7 @@
     "n_modes": 15,
     "shift": 0.0,
     "damping": { "type": "modal", "zeta": 0.01 },
-    "solver": "sparse_ldlt",
+    "solver": "faer",
     "eigensolver": "shift_invert_lanczos"
   },
   "contacts": [

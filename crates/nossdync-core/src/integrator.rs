@@ -1,8 +1,96 @@
-use nalgebra::{Cholesky, DMatrix, DVector, LU};
+use nalgebra::{Cholesky, DMatrix, DVector, Dyn, LU};
 
 use crate::contact::{solve_contact_step, ContactSolverConfig, ContactSolverWorkspace};
 use crate::error::NossdyncError;
 use crate::model::{ExternalForcing, ImposedKinematics, MasslessBoundaryModel};
+
+enum LinearSolver {
+    DiagonalInv(Vec<f64>),
+    Cholesky(Cholesky<f64, Dyn>),
+    Lu(LU<f64, Dyn, Dyn>),
+}
+
+impl LinearSolver {
+    fn factorize(mat: DMatrix<f64>, name: &'static str) -> Result<Self, NossdyncError> {
+        let n = mat.nrows();
+        let mut is_diag = true;
+        'outer: for c in 0..n {
+            for r in 0..n {
+                if r != c && mat[(r, c)] != 0.0 {
+                    is_diag = false;
+                    break 'outer;
+                }
+            }
+        }
+        if is_diag {
+            let mut inv = Vec::with_capacity(n);
+            for i in 0..n {
+                let d = mat[(i, i)];
+                if d == 0.0 || !d.is_finite() {
+                    return Err(NossdyncError::SingularMatrix(name));
+                }
+                inv.push(1.0 / d);
+            }
+            return Ok(Self::DiagonalInv(inv));
+        }
+
+        let mut is_sym = true;
+        'sym: for c in 0..n {
+            for r in (c + 1)..n {
+                if (mat[(r, c)] - mat[(c, r)]).abs() > 1e-14 * (mat[(r, c)].abs() + 1.0) {
+                    is_sym = false;
+                    break 'sym;
+                }
+            }
+        }
+        if is_sym {
+            if let Some(chol) = Cholesky::new(mat.clone()) {
+                return Ok(Self::Cholesky(chol));
+            }
+        }
+
+        let lu = LU::new(mat);
+        if !lu.is_invertible() {
+            return Err(NossdyncError::SingularMatrix(name));
+        }
+        Ok(Self::Lu(lu))
+    }
+
+    #[inline]
+    fn solve_mut(&self, rhs: &mut DVector<f64>, name: &'static str) -> Result<(), NossdyncError> {
+        match self {
+            Self::DiagonalInv(inv) => {
+                let s = rhs.as_mut_slice();
+                for (x, &d_inv) in s.iter_mut().zip(inv.iter()) {
+                    *x *= d_inv;
+                }
+                Ok(())
+            }
+            Self::Cholesky(chol) => {
+                chol.solve_mut(rhs);
+                Ok(())
+            }
+            Self::Lu(lu) => {
+                if !lu.solve_mut(rhs) {
+                    return Err(NossdyncError::SingularMatrix(name));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn extract_diagonal_if_diag(mat: &DMatrix<f64>) -> Option<Vec<f64>> {
+    let n = mat.nrows();
+    for c in 0..n {
+        for r in 0..n {
+            if r != c && mat[(r, c)] != 0.0 {
+                return None;
+            }
+        }
+    }
+    Some((0..n).map(|i| mat[(i, i)]).collect())
+}
 
 /// Configuration for the semi-explicit leapfrog integrator.
 #[derive(Debug, Clone)]
@@ -109,10 +197,8 @@ where
         .ok_or(NossdyncError::NotPositiveDefinite("m_ii"))?;
     let a_i = &model.m_ii * inv_dt + &model.d_ii * 0.5;
     let b_i = &model.m_ii * inv_dt - &model.d_ii * 0.5;
-    let lu_ai = LU::new(a_i);
-    if !lu_ai.is_invertible() {
-        return Err(NossdyncError::SingularMatrix("(1/dt)*m_ii + 0.5*d_ii"));
-    }
+    let solver_ai = LinearSolver::factorize(a_i, "(1/dt)*m_ii + 0.5*d_ii")?;
+    let b_i_diag = extract_diagonal_if_diag(&b_i);
 
     // 3. Allocate state and scratch buffers once before the time loop.
     let mut q_i = q_i0.clone();
@@ -196,12 +282,18 @@ where
         // Internal velocity step: A_i * u_i^{m+1/2} = B_i * u_i^{m-1/2} + f_i(t_m) - K_ii*q_i^m - K_ib*q_b^m
         forcing.eval(t_m, &mut f_i, &mut f_b);
         rhs_i.copy_from(&f_i);
-        rhs_i.gemv(1.0, &b_i, &u_i_half, 1.0);
+        if let Some(ref b_diag) = b_i_diag {
+            let r_s = rhs_i.as_mut_slice();
+            let u_s = u_i_half.as_slice();
+            for ((r, &bd), &u) in r_s.iter_mut().zip(b_diag.iter()).zip(u_s.iter()) {
+                *r += bd * u;
+            }
+        } else {
+            rhs_i.gemv(1.0, &b_i, &u_i_half, 1.0);
+        }
         rhs_i.gemv(-1.0, &model.k_ii, &q_i, 1.0);
         rhs_i.gemv(-1.0, &model.k_ib, &q_b, 1.0);
-        if !lu_ai.solve_mut(&mut rhs_i) {
-            return Err(NossdyncError::SingularMatrix("(1/dt)*m_ii + 0.5*d_ii"));
-        }
+        solver_ai.solve_mut(&mut rhs_i, "(1/dt)*m_ii + 0.5*d_ii")?;
         u_i_half.copy_from(&rhs_i);
 
         // Internal position update: q_i^{m+1} = q_i^m + dt * u_i^{m+1/2}

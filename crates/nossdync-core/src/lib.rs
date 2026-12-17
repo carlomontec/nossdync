@@ -41,7 +41,7 @@ pub use nonlinear::{
 };
 pub use sparse::{
     CooMatrix, CscMatrix, CsrMatrix, DenseCholeskyBackend, DenseEigenSolver, DenseLuBackend,
-    EigenSolution, GeneralizedEigensolver, MatrixSymmetry, ShiftInvertLanczosSolver,
-    SparseFactorization, SparseLdltBackend, SparseSolverBackend,
+    EigenSolution, FaerSparseBackend, GeneralizedEigensolver, MatrixSymmetry,
+    ShiftInvertLanczosSolver, SparseFactorization, SparseLdltBackend, SparseSolverBackend,
 };
 pub use sweep::run_parallel_sweep;

@@ -13,6 +13,7 @@ authors = ["Dr. Carlo Monjaraz-Tec"]
 description = "Non-smooth structural dynamics with unilateral frictional contacts"
 
 [workspace.dependencies]
+faer = "0.21"
 nalgebra = "0.33"
 rayon = "1"
 thiserror = "2"

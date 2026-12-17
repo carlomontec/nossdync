@@ -40,8 +40,10 @@ impl Default for ContactSolverConfig {
 #[derive(Debug, Clone)]
 pub struct ContactSolverWorkspace {
     lambda_prev: DVector<f64>,
-    lambda_next: DVector<f64>,
+    g_lam: DVector<f64>,
     c_kin: DVector<f64>,
+    /// Row-major copy of `G` so PGS row dot products stream contiguously for SIMD.
+    g_row_major: Vec<f64>,
     eps_n: Vec<f64>,
     eps_t: Vec<f64>,
 }
@@ -64,10 +66,19 @@ impl ContactSolverWorkspace {
             eps_t.push(relaxation / gt_max);
         }
 
+        let mut g_row_major = vec![0.0; nb * nb];
+        for r in 0..nb {
+            let row_off = r * nb;
+            for c in 0..nb {
+                g_row_major[row_off + c] = g_delassus[(r, c)];
+            }
+        }
+
         Self {
             lambda_prev: DVector::zeros(nb),
-            lambda_next: DVector::zeros(nb),
+            g_lam: DVector::zeros(nb),
             c_kin: DVector::zeros(nb),
+            g_row_major,
             eps_n,
             eps_t,
         }
@@ -107,7 +118,6 @@ pub fn solve_contact_step(
     }
 
     let nb = 3 * nc;
-    let g_slice = g_delassus.as_slice();
     let mut final_res = 0.0;
 
     for iter in 1..=config.max_iter {
@@ -118,24 +128,26 @@ pub fn solve_contact_step(
                 for k in 0..nc {
                     let idx = 3 * k;
                     let lam_slice = lambda.as_slice();
+                    let row0 = &ws.g_row_major[idx * nb..(idx + 1) * nb];
+                    let row1 = &ws.g_row_major[(idx + 1) * nb..(idx + 2) * nb];
+                    let row2 = &ws.g_row_major[(idx + 2) * nb..(idx + 3) * nb];
 
-                    // Row dot products of G[idx..idx+3, :] * lambda
+                    // Contiguous row dot products of G[idx..idx+3, :] * lambda
                     let mut g_lam_0 = ws.c_kin[idx];
                     let mut g_lam_1 = ws.c_kin[idx + 1];
                     let mut g_lam_2 = ws.c_kin[idx + 2];
                     for col in 0..nb {
                         let l_c = lam_slice[col];
-                        let base = col * nb + idx;
-                        g_lam_0 += g_slice[base] * l_c;
-                        g_lam_1 += g_slice[base + 1] * l_c;
-                        g_lam_2 += g_slice[base + 2] * l_c;
+                        g_lam_0 += row0[col] * l_c;
+                        g_lam_1 += row1[col] * l_c;
+                        g_lam_2 += row2[col] * l_c;
                     }
 
                     let (ln, lt1, lt2) = project_triplet(
                         &contacts[k],
-                        lambda[idx],
-                        lambda[idx + 1],
-                        lambda[idx + 2],
+                        lam_slice[idx],
+                        lam_slice[idx + 1],
+                        lam_slice[idx + 2],
                         g_lam_0,
                         g_lam_1,
                         g_lam_2,
@@ -149,37 +161,31 @@ pub fn solve_contact_step(
                 }
             }
             ContactSolverMethod::ProjectedJacobi => {
+                // Evaluate G * lambda_prev + c_kin for all contacts at once via dense gemv.
+                ws.g_lam.copy_from(&ws.c_kin);
+                ws.g_lam.gemv(1.0, g_delassus, &ws.lambda_prev, 1.0);
+
                 let prev_slice = ws.lambda_prev.as_slice();
+                let g_lam_slice = ws.g_lam.as_slice();
+                let lam_mut = lambda.as_mut_slice();
                 for k in 0..nc {
                     let idx = 3 * k;
-                    let mut g_lam_0 = ws.c_kin[idx];
-                    let mut g_lam_1 = ws.c_kin[idx + 1];
-                    let mut g_lam_2 = ws.c_kin[idx + 2];
-                    for col in 0..nb {
-                        let l_c = prev_slice[col];
-                        let base = col * nb + idx;
-                        g_lam_0 += g_slice[base] * l_c;
-                        g_lam_1 += g_slice[base + 1] * l_c;
-                        g_lam_2 += g_slice[base + 2] * l_c;
-                    }
-
                     let (ln, lt1, lt2) = project_triplet(
                         &contacts[k],
                         prev_slice[idx],
                         prev_slice[idx + 1],
                         prev_slice[idx + 2],
-                        g_lam_0,
-                        g_lam_1,
-                        g_lam_2,
+                        g_lam_slice[idx],
+                        g_lam_slice[idx + 1],
+                        g_lam_slice[idx + 2],
                         ws.eps_n[k],
                         ws.eps_t[k],
                     );
 
-                    ws.lambda_next[idx] = ln;
-                    ws.lambda_next[idx + 1] = lt1;
-                    ws.lambda_next[idx + 2] = lt2;
+                    lam_mut[idx] = ln;
+                    lam_mut[idx + 1] = lt1;
+                    lam_mut[idx + 2] = lt2;
                 }
-                lambda.copy_from(&ws.lambda_next);
             }
         }
 

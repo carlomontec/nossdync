@@ -339,17 +339,6 @@ where
         contact_elems.push(spec.contact);
     }
 
-    // Boundary selection / rotation matrix E_b (n_full x nb).
-    let mut e_b = DMatrix::zeros(n_full, nb);
-    for (k, rot) in rotations.iter().enumerate() {
-        for r_local in 0..3 {
-            let dof = boundary_dofs[3 * k + r_local];
-            for c_local in 0..3 {
-                e_b[(dof, 3 * k + c_local)] = rot[(r_local, c_local)];
-            }
-        }
-    }
-
     // 1. Free-interface normal modes on the FULL (K, M): K Phi = M Phi Omega^2.
     let eig = match eigensolver.solve_smallest(k_full, m_full, config.n_modes, config.shift) {
         Ok(sol) => sol,
@@ -375,16 +364,47 @@ where
         .map(|&lam| lam.max(0.0).sqrt() / (2.0 * PI))
         .collect();
 
-    let phi_b = e_b.transpose() * &phi;
+    // Compute Phi_b = E_b^T * Phi (nb x n_modes) directly without allocating an n_full x nb matrix.
+    let mut phi_b = DMatrix::zeros(nb, n_modes);
+    for (k, rot) in rotations.iter().enumerate() {
+        let rt = rot.transpose();
+        let d0 = boundary_dofs[3 * k];
+        let d1 = boundary_dofs[3 * k + 1];
+        let d2 = boundary_dofs[3 * k + 2];
+        for m_idx in 0..n_modes {
+            let v_glob = Vector3::new(phi[(d0, m_idx)], phi[(d1, m_idx)], phi[(d2, m_idx)]);
+            let v_loc = rt * v_glob;
+            phi_b[(3 * k, m_idx)] = v_loc[0];
+            phi_b[(3 * k + 1, m_idx)] = v_loc[1];
+            phi_b[(3 * k + 2, m_idx)] = v_loc[2];
+        }
+    }
 
     // Partition into rigid-body modes (omega_sq == 0) and elastic modes (omega_sq > 0).
     let rbm_cols: Vec<usize> = (0..n_modes).filter(|&j| omega_sq[j] == 0.0).collect();
     let elastic_cols: Vec<usize> = (0..n_modes).filter(|&j| omega_sq[j] > 0.0).collect();
 
-    // 2. Static attachment modes Psi_att (with inertia relief if rigid-body modes are present).
-    let psi_att = if rbm_cols.is_empty() {
+    // 2. Static attachment modes Psi_att (solved in batches to cap RHS memory on 1M-DOF models).
+    const RHS_BATCH: usize = 32;
+    let mut psi_att = DMatrix::zeros(n_full, nb);
+    if rbm_cols.is_empty() {
         let factor_k = solver_backend.factorize(k_full, MatrixSymmetry::SymmetricPositiveDefinite)?;
-        factor_k.solve_mat(&e_b)?
+        for c_start in (0..nb).step_by(RHS_BATCH) {
+            let c_end = (c_start + RHS_BATCH).min(nb);
+            let width = c_end - c_start;
+            let mut rhs_batch = DMatrix::zeros(n_full, width);
+            for c in c_start..c_end {
+                let contact_idx = c / 3;
+                let local_dir = c % 3;
+                let rot = &rotations[contact_idx];
+                for r_local in 0..3 {
+                    rhs_batch[(boundary_dofs[3 * contact_idx + r_local], c - c_start)] =
+                        rot[(r_local, local_dir)];
+                }
+            }
+            let sol_batch = factor_k.solve_mat(&rhs_batch)?;
+            psi_att.columns_mut(c_start, width).copy_from(&sol_batch);
+        }
     } else {
         let nr = rbm_cols.len();
         let mut phi_r = DMatrix::zeros(n_full, nr);
@@ -392,7 +412,6 @@ where
             phi_r.set_column(idx, &phi.column(c));
         }
         let m_phi_r = m_full.mul_mat(&phi_r);
-        let f_b = &e_b - &m_phi_r * (phi_r.transpose() * &e_b);
 
         let pivots = select_isostatic_pivots(&phi_r)?;
         let mut is_pivot = vec![false; n_full];
@@ -400,28 +419,51 @@ where
             is_pivot[p] = true;
         }
         let free_dofs: Vec<usize> = (0..n_full).filter(|&d| !is_pivot[d]).collect();
+        let mut free_map = vec![None; n_full];
+        for (new_r, &old_r) in free_dofs.iter().enumerate() {
+            free_map[old_r] = Some(new_r);
+        }
 
         let k_ff = k_full.submatrix(&free_dofs, &free_dofs);
         let factor_kff =
             solver_backend.factorize(&k_ff, MatrixSymmetry::SymmetricPositiveDefinite)?;
 
-        let mut f_b_free = DMatrix::zeros(free_dofs.len(), nb);
-        for (r_new, &r_old) in free_dofs.iter().enumerate() {
-            for col in 0..nb {
-                f_b_free[(r_new, col)] = f_b[(r_old, col)];
+        for c_start in (0..nb).step_by(RHS_BATCH) {
+            let c_end = (c_start + RHS_BATCH).min(nb);
+            let width = c_end - c_start;
+            let mut f_b_free = DMatrix::zeros(free_dofs.len(), width);
+            for c in c_start..c_end {
+                let contact_idx = c / 3;
+                let local_dir = c % 3;
+                let rot = &rotations[contact_idx];
+                // Column c of E_b^T * Phi_R
+                let mut eb_t_phir = DVector::zeros(nr);
+                for r_local in 0..3 {
+                    let dof = boundary_dofs[3 * contact_idx + r_local];
+                    let w = rot[(r_local, local_dir)];
+                    for j in 0..nr {
+                        eb_t_phir[j] += w * phi_r[(dof, j)];
+                    }
+                    if let Some(f_row) = free_map[dof] {
+                        f_b_free[(f_row, c - c_start)] += w;
+                    }
+                }
+                let inertia_col = &m_phi_r * eb_t_phir;
+                for (f_row, &old_r) in free_dofs.iter().enumerate() {
+                    f_b_free[(f_row, c - c_start)] -= inertia_col[old_r];
+                }
             }
-        }
-        let x_free = factor_kff.solve_mat(&f_b_free)?;
-
-        let mut x = DMatrix::zeros(n_full, nb);
-        for (r_new, &r_old) in free_dofs.iter().enumerate() {
-            for col in 0..nb {
-                x[(r_old, col)] = x_free[(r_new, col)];
+            let x_free = factor_kff.solve_mat(&f_b_free)?;
+            let mut x_batch = DMatrix::zeros(n_full, width);
+            for (f_row, &old_r) in free_dofs.iter().enumerate() {
+                for col in 0..width {
+                    x_batch[(old_r, col)] = x_free[(f_row, col)];
+                }
             }
+            let sol_batch = &x_batch - &phi_r * (m_phi_r.transpose() * &x_batch);
+            psi_att.columns_mut(c_start, width).copy_from(&sol_batch);
         }
-        // Project out any residual rigid-body motion: Psi_att = X - Phi_R (Phi_R^T M X).
-        &x - &phi_r * (m_phi_r.transpose() * &x)
-    };
+    }
 
     // 3. Subtract elastic modal flexibility: Psi_res = Psi_att - Phi_E * Omega_E^{-2} * Phi_{b,E}^T.
     let mut psi_res = psi_att;
@@ -437,8 +479,21 @@ where
         psi_res -= phi_e_scaled * phi_be.transpose();
     }
 
-    // Residual flexibility matrix G_res_bb = E_b^T * Psi_res (symmetrized).
-    let g_res_raw = e_b.transpose() * &psi_res;
+    // Residual flexibility matrix G_res_bb = E_b^T * Psi_res (symmetrized), extracted directly at boundary_dofs.
+    let mut g_res_raw = DMatrix::zeros(nb, nb);
+    for (k, rot) in rotations.iter().enumerate() {
+        let rt = rot.transpose();
+        let d0 = boundary_dofs[3 * k];
+        let d1 = boundary_dofs[3 * k + 1];
+        let d2 = boundary_dofs[3 * k + 2];
+        for col in 0..nb {
+            let v_glob = Vector3::new(psi_res[(d0, col)], psi_res[(d1, col)], psi_res[(d2, col)]);
+            let v_loc = rt * v_glob;
+            g_res_raw[(3 * k, col)] = v_loc[0];
+            g_res_raw[(3 * k + 1, col)] = v_loc[1];
+            g_res_raw[(3 * k + 2, col)] = v_loc[2];
+        }
+    }
     let g_res_bb = (&g_res_raw + &g_res_raw.transpose()) * 0.5;
 
     // 4. Assemble MacNeal MasslessBoundaryModel:
