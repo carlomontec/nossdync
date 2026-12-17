@@ -1,0 +1,11 @@
+[package]
+name = "nossdync-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Command-line benchmark and runner for nossdync"
+
+[dependencies]
+nossdync-core = { path = "../nossdync-core" }
+nalgebra.workspace = true
