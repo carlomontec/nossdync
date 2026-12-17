@@ -400,3 +400,68 @@ fn faer_backend_matches_dense_and_sparse_ldlt() {
     assert!((&rom_faer.model.k_bb - &rom_ldlt.model.k_bb).norm() < 1e-9);
     assert!((&rom_faer.model.k_ii - &rom_ldlt.model.k_ii).norm() < 1e-9);
 }
+
+#[test]
+fn macneal_project_forcing_matches_variational_transpose() {
+    let (mut k, m) = build_3d_chain_km(10, 100.0, 40.0, 0.2);
+    let mut g_coo = CooMatrix::new(k.nrows, k.ncols);
+    for d in 0..3 {
+        g_coo.push(3 * 9 + d, 3 * 9 + d, 100.0);
+    }
+    k = k.add_scaled(1.0, &g_coo.to_csc().unwrap(), 1.0).unwrap();
+
+    let faer_backend = FaerSparseBackend;
+    let rom = build_massless_boundary_cms(
+        &k,
+        &m,
+        &[0, 1, 2],
+        &[ContactNodeSpec::new(0, [1.0, 0.0, 0.0], ContactElement::new(0.2))],
+        &CmsConfig {
+            n_modes: 6,
+            ..Default::default()
+        },
+        &faer_backend,
+        &DenseEigenSolver,
+    )
+    .unwrap();
+
+    // Interior load at node 5 (not on boundary): static solution q_full = K^{-1} f_full
+    // must match MacNeal reduced static solution!
+    let mut f_full = DVector::zeros(k.nrows);
+    f_full[3 * 5] = 12.0;
+    f_full[3 * 5 + 1] = -3.0;
+    let (f_i, f_b) = rom.project_forcing(&f_full).unwrap();
+    assert!(f_b.norm() > 1e-6, "interior load must project onto boundary via Psi_res");
+
+    // Solve reduced static system [K_ii, K_ib; K_bi, K_bb] [q_i; q_b] = [f_i; f_b]
+    let ni = rom.model.n_internal();
+    let nb = rom.model.n_boundary();
+    let mut k_red = DMatrix::zeros(ni + nb, ni + nb);
+    k_red.view_mut((0, 0), (ni, ni)).copy_from(&rom.model.k_ii);
+    k_red.view_mut((0, ni), (ni, nb)).copy_from(&rom.model.k_ib);
+    k_red.view_mut((ni, 0), (nb, ni)).copy_from(&rom.model.k_bi);
+    k_red.view_mut((ni, ni), (nb, nb)).copy_from(&rom.model.k_bb);
+
+    let mut f_red = DVector::zeros(ni + nb);
+    f_red.rows_mut(0, ni).copy_from(&f_i);
+    f_red.rows_mut(ni, nb).copy_from(&f_b);
+    let q_red = nalgebra::Cholesky::new(k_red).unwrap().solve(&f_red);
+    let q_expanded = rom
+        .expand_state(
+            &q_red.rows(0, ni).into_owned(),
+            &q_red.rows(ni, nb).into_owned(),
+        )
+        .unwrap();
+
+    let f_full_chol = DenseCholeskyBackend
+        .factorize(&k, MatrixSymmetry::SymmetricPositiveDefinite)
+        .unwrap();
+    let q_exact = f_full_chol.solve_vec(&f_full).unwrap();
+    // By Betti reciprocity, MacNeal Galerkin forcing R^T f_full reproduces the EXACT
+    // static boundary displacement q_b even under truncated-mode interior loads:
+    assert!(
+        (&q_expanded.rows(0, 3) - &q_exact.rows(0, 3)).norm() < 1e-10,
+        "MacNeal boundary static deflection mismatch under interior load: {}",
+        (&q_expanded.rows(0, 3) - &q_exact.rows(0, 3)).norm()
+    );
+}

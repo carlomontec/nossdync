@@ -215,7 +215,7 @@ where
     let mut rhs_i = DVector::zeros(ni);
     let mut rhs_b = DVector::zeros(nb);
 
-    let mut contact_ws = ContactSolverWorkspace::new(&g_delassus, config.contact.relaxation);
+    let mut contact_ws = ContactSolverWorkspace::new(&g_delassus, &config.contact)?;
 
     let n_samples = config.n_steps / config.sample_stride + 1;
     let mut res_time = Vec::with_capacity(n_samples);

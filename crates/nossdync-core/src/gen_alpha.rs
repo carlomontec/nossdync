@@ -267,14 +267,46 @@ pub fn integrate_gen_alpha<F: SystemForcing>(
         &mut j_q,
         &mut j_v,
     );
+    states_prev.clone_from_slice(&states_trial);
 
     let mut a_s = if let Some(a0) = a0_opt {
         a0.clone()
     } else {
         let mut rhs0 = &f_ex_s - &system.d * &v_s - &system.k * &q_s - &f_nl_s;
-        let lu_m = LU::new(system.m.clone());
-        if lu_m.is_invertible() && lu_m.solve_mut(&mut rhs0) {
-            rhs0
+        let m_norm = system.m.amax();
+        let active: Vec<usize> = (0..n)
+            .filter(|&i| {
+                (0..n).any(|j| {
+                    system.m[(i, j)].abs() > 1e-14 * m_norm
+                        || system.m[(j, i)].abs() > 1e-14 * m_norm
+                })
+            })
+            .collect();
+        if active.len() == n {
+            let lu_m = LU::new(system.m.clone());
+            if lu_m.is_invertible() && lu_m.solve_mut(&mut rhs0) {
+                rhs0
+            } else {
+                DVector::zeros(n)
+            }
+        } else if !active.is_empty() {
+            let na = active.len();
+            let mut m_sub = DMatrix::zeros(na, na);
+            let mut rhs_sub = DVector::zeros(na);
+            for (r_new, &r_old) in active.iter().enumerate() {
+                rhs_sub[r_new] = rhs0[r_old];
+                for (c_new, &c_old) in active.iter().enumerate() {
+                    m_sub[(r_new, c_new)] = system.m[(r_old, c_old)];
+                }
+            }
+            let lu_sub = LU::new(m_sub);
+            let mut a_full = DVector::zeros(n);
+            if lu_sub.is_invertible() && lu_sub.solve_mut(&mut rhs_sub) {
+                for (r_new, &r_old) in active.iter().enumerate() {
+                    a_full[r_old] = rhs_sub[r_new];
+                }
+            }
+            a_full
         } else {
             DVector::zeros(n)
         }
@@ -326,7 +358,7 @@ pub fn integrate_gen_alpha<F: SystemForcing>(
         q_e.axpy(dt, &v_s, 1.0);
         q_e.axpy(0.5 * dt * dt, &a_s, 1.0);
 
-        let f_scale = f_ex_e.amax().max(f_ex_s.amax()).max(1.0);
+        let f_ext_scale = f_ex_e.amax().max(f_ex_s.amax());
         let mut converged = false;
         let mut last_res = f64::INFINITY;
 
@@ -366,6 +398,10 @@ pub fn integrate_gen_alpha<F: SystemForcing>(
             residual.axpy(one_m_af, &f_nl_e, 1.0);
             residual.axpy(-one_m_af, &f_ex_e, 1.0);
 
+            let f_scale = f_ext_scale
+                .max((&system.k * &q_e).amax())
+                .max((&system.m * &a_e).amax())
+                .max(f_nl_e.amax());
             last_res = residual.amax();
             if last_res <= config.abs_tol + config.rel_tol * f_scale {
                 let used = iter + 1;

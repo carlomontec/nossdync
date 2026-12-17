@@ -182,8 +182,9 @@ impl CmsRom {
         Ok(full)
     }
 
-    /// Projects a full-order external force vector `f_full` onto MacNeal coordinates `(f_ex_i, f_ex_b)`:
-    /// `f_ex_b = E_b^T * f_full`, `f_ex_i = Phi^T * f_full - Phi_b^T * f_ex_b`.
+    /// Projects a full-order external force vector `f_full` onto MacNeal coordinates `(f_ex_i, f_ex_b)`
+    /// using the variational Galerkin transpose `R^T * f_full`:
+    /// `f_ex_b = K_bb * Psi_res^T * f_full`, `f_ex_i = Phi^T * f_full - Phi_b^T * f_ex_b`.
     pub fn project_forcing(
         &self,
         f_full: &DVector<f64>,
@@ -196,19 +197,7 @@ impl CmsRom {
             )));
         }
 
-        let mut f_b_loc = DVector::zeros(self.boundary_dofs.len());
-        for (k, rot) in self.boundary_rotations.iter().enumerate() {
-            let f_glob = Vector3::new(
-                f_full[self.boundary_dofs[3 * k]],
-                f_full[self.boundary_dofs[3 * k + 1]],
-                f_full[self.boundary_dofs[3 * k + 2]],
-            );
-            let f_loc = rot.transpose() * f_glob;
-            f_b_loc[3 * k] = f_loc[0];
-            f_b_loc[3 * k + 1] = f_loc[1];
-            f_b_loc[3 * k + 2] = f_loc[2];
-        }
-
+        let f_b_loc = &self.model.k_bb * (self.psi_res.transpose() * f_full);
         let f_i_red = self.phi.transpose() * f_full - self.phi_b.transpose() * &f_b_loc;
         Ok((f_i_red, f_b_loc))
     }
@@ -345,8 +334,17 @@ where
         Err(NossdyncError::NotPositiveDefinite(_)) | Err(NossdyncError::SingularMatrix(_))
             if config.shift == 0.0 =>
         {
-            // Free-free system with rigid-body modes: retry with a negative shift so K - sigma*M is SPD.
-            eigensolver.solve_smallest(k_full, m_full, config.n_modes, -1.0)?
+            // Free-free system with rigid-body modes: compute a scale-invariant negative shift
+            // from the diagonal traces of K and M so (K - sigma*M) is well-conditioned and SPD.
+            let mut k_diag_sum = 0.0;
+            let mut m_diag_sum = 0.0;
+            for c in 0..n_full {
+                k_diag_sum += k_full.get(c, c).abs();
+                m_diag_sum += m_full.get(c, c).abs();
+            }
+            let scale = (k_diag_sum / m_diag_sum.max(1e-30)).max(1.0);
+            let neg_shift = -1e-2 * scale;
+            eigensolver.solve_smallest(k_full, m_full, config.n_modes, neg_shift)?
         }
         Err(e) => return Err(e),
     };
@@ -354,8 +352,10 @@ where
     let n_modes = config.n_modes;
     let phi = eig.eigenvectors;
     let mut omega_sq = eig.eigenvalues;
+    let max_eig = omega_sq.iter().copied().fold(0.0_f64, f64::max);
+    let rbm_thresh = config.rbm_tol * max_eig.max(1.0);
     for lam in omega_sq.iter_mut() {
-        if *lam <= config.rbm_tol {
+        if *lam <= rbm_thresh {
             *lam = 0.0;
         }
     }
@@ -526,8 +526,7 @@ where
         }
         DampingModel::Explicit(d_full) => {
             let d_phi = d_full.mul_mat(&phi);
-            let d_red = phi.transpose() * d_phi;
-            (&d_red + &d_red.transpose()) * 0.5
+            phi.transpose() * d_phi
         }
     };
 

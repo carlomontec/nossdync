@@ -271,8 +271,8 @@ pub fn write_simulation_frd<W: Write>(
             None
         };
         let velocities = if config.include_velocities {
-            let zero_b = DVector::zeros(rom.boundary_dofs.len());
-            Some(rom.expand_state(&result.u_i[s], &zero_b)?)
+            let u_b_approx = &rom.phi_b * &result.u_i[s];
+            Some(rom.expand_state(&result.u_i[s], &u_b_approx)?)
         } else {
             None
         };

@@ -169,3 +169,66 @@ fn pgs_and_pjor_agree_on_3d_contact() {
     let diff = (res_pgs.lambda.last().unwrap() - res_pjor.lambda.last().unwrap()).norm();
     assert!(diff < 1e-6, "PGS vs PJOR mismatch: {diff:.3e}");
 }
+
+#[test]
+fn pjor_converges_and_matches_pgs_on_coupled_patch() {
+    // 4-contact strongly coupled 12-DOF patch where K_bb^{-1} has large off-diagonal coupling
+    // (naive 0.5 / G_diag PJOR would diverge, while Studer Gershgorin PJOR converges cleanly).
+    let nc = 4;
+    let nb = 3 * nc;
+    let ni = 3;
+    let m_ii = DMatrix::identity(ni, ni);
+    let d_ii = DMatrix::zeros(ni, ni);
+    let k_ii = DMatrix::from_diagonal_element(ni, ni, 50.0);
+    let mut k_ib = DMatrix::zeros(ni, nb);
+    for c in 0..nc {
+        for d in 0..3 {
+            k_ib[(d, 3 * c + d)] = -10.0;
+        }
+    }
+    let k_bi = k_ib.transpose();
+
+    // Strongly coupled SPD K_bb: soft overall, stiff relative differences between neighbors.
+    let mut k_bb = DMatrix::from_diagonal_element(nb, nb, 100.0);
+    for c in 0..(nc - 1) {
+        for d in 0..3 {
+            let i = 3 * c + d;
+            let j = 3 * (c + 1) + d;
+            k_bb[(i, i)] += 80.0;
+            k_bb[(j, j)] += 80.0;
+            k_bb[(i, j)] -= 80.0;
+            k_bb[(j, i)] -= 80.0;
+        }
+    }
+
+    let model = MasslessBoundaryModel {
+        m_ii,
+        d_ii,
+        k_ii,
+        k_ib,
+        k_bi,
+        k_bb,
+        contacts: vec![ContactElement::new(0.25).with_preload(5.0); nc],
+    };
+
+    let q0 = DVector::zeros(ni);
+    let u0 = DVector::from_vec(vec![0.0, 0.5, -0.3]);
+    let cfg_pgs = LeapfrogConfig::new(0.002, 50).with_contact_config(ContactSolverConfig {
+        method: ContactSolverMethod::ProjectedGaussSeidel,
+        relaxation: 1.0,
+        ..Default::default()
+    });
+    let cfg_pjor = LeapfrogConfig::new(0.002, 50).with_contact_config(ContactSolverConfig {
+        method: ContactSolverMethod::ProjectedJacobi,
+        relaxation: 1.0,
+        ..Default::default()
+    });
+
+    let res_pgs = integrate_leapfrog(&model, &q0, &u0, &ZeroForcing, &ZeroKinematics, &cfg_pgs)
+        .expect("PGS should converge on coupled patch");
+    let res_pjor = integrate_leapfrog(&model, &q0, &u0, &ZeroForcing, &ZeroKinematics, &cfg_pjor)
+        .expect("Studer Gershgorin PJOR should converge on coupled patch");
+
+    let diff = (res_pgs.lambda.last().unwrap() - res_pjor.lambda.last().unwrap()).norm();
+    assert!(diff < 1e-6, "coupled patch PGS vs PJOR mismatch: {diff:.3e}");
+}

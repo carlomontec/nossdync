@@ -46,24 +46,52 @@ pub struct ContactSolverWorkspace {
     g_row_major: Vec<f64>,
     eps_n: Vec<f64>,
     eps_t: Vec<f64>,
+    inv_relax: f64,
 }
 
 impl ContactSolverWorkspace {
     /// Allocates scratch buffers and precomputes Augmented Lagrangian parameters `eps_n`, `eps_t`
-    /// from the diagonal of the Delassus matrix `G`.
-    pub fn new(g_delassus: &DMatrix<f64>, relaxation: f64) -> Self {
+    /// from the Delassus matrix `G` (diagonal for PGS, Studer 2009 Gershgorin row-sum bound for PJOR).
+    pub fn new(
+        g_delassus: &DMatrix<f64>,
+        config: &ContactSolverConfig,
+    ) -> Result<Self, NossdyncError> {
+        if !config.relaxation.is_finite() || config.relaxation <= 0.0 {
+            return Err(NossdyncError::InvalidParameter(
+                "contact solver relaxation must be finite and > 0",
+            ));
+        }
+
         let nb = g_delassus.nrows();
         let nc = nb / 3;
         let mut eps_n = Vec::with_capacity(nc);
         let mut eps_t = Vec::with_capacity(nc);
 
+        let row_sum = |r: usize| -> f64 {
+            (0..nb).map(|c| g_delassus[(r, c)].abs()).sum()
+        };
+
         for k in 0..nc {
             let idx = 3 * k;
-            let gn = g_delassus[(idx, idx)];
-            // Use a single isotropic scalar eps_t per contact so the 2D Coulomb disk projection is unbiased.
-            let gt_max = g_delassus[(idx + 1, idx + 1)].max(g_delassus[(idx + 2, idx + 2)]);
-            eps_n.push(relaxation / gn);
-            eps_t.push(relaxation / gt_max);
+            match config.method {
+                ContactSolverMethod::ProjectedGaussSeidel => {
+                    let gn = g_delassus[(idx, idx)];
+                    // Single isotropic scalar eps_t per contact so 2D Coulomb disk projection is unbiased.
+                    let gt_max = g_delassus[(idx + 1, idx + 1)].max(g_delassus[(idx + 2, idx + 2)]);
+                    eps_n.push(config.relaxation / gn);
+                    eps_t.push(config.relaxation / gt_max);
+                }
+                ContactSolverMethod::ProjectedJacobi => {
+                    // Studer (2009) Gershgorin row-sum bound ensures rho(I - diag(eps)*G) < 1.
+                    let rn = row_sum(idx).max(g_delassus[(idx, idx)]);
+                    let rt_max = row_sum(idx + 1)
+                        .max(row_sum(idx + 2))
+                        .max(g_delassus[(idx + 1, idx + 1)])
+                        .max(g_delassus[(idx + 2, idx + 2)]);
+                    eps_n.push(config.relaxation / rn);
+                    eps_t.push(config.relaxation / rt_max);
+                }
+            }
         }
 
         let mut g_row_major = vec![0.0; nb * nb];
@@ -74,14 +102,15 @@ impl ContactSolverWorkspace {
             }
         }
 
-        Self {
+        Ok(Self {
             lambda_prev: DVector::zeros(nb),
             g_lam: DVector::zeros(nb),
             c_kin: DVector::zeros(nb),
             g_row_major,
             eps_n,
             eps_t,
-        }
+            inv_relax: 1.0 / config.relaxation,
+        })
     }
 }
 
@@ -109,12 +138,22 @@ pub fn solve_contact_step(
     let nc = contacts.len();
     let inv_dt = 1.0 / dt;
 
-    // Precompute affine kinematic term `c_kin` once per time step.
+    // Precompute affine kinematic term `c_kin` once per time step, and check the active-set
+    // fast path: if all contacts have zero preload and positive predicted gap, `lambda = 0`.
+    let mut all_open = true;
     for k in 0..nc {
         let idx = 3 * k;
-        ws.c_kin[idx] = (q_b_free[idx] + g_imp[idx]) * inv_dt;
+        let cn = (q_b_free[idx] + g_imp[idx]) * inv_dt;
+        ws.c_kin[idx] = cn;
         ws.c_kin[idx + 1] = (q_b_free[idx + 1] - q_b_prev[idx + 1]) * inv_dt + gamma_imp[idx + 1];
         ws.c_kin[idx + 2] = (q_b_free[idx + 2] - q_b_prev[idx + 2]) * inv_dt + gamma_imp[idx + 2];
+        if contacts[k].preload_normal > 0.0 || cn <= 0.0 {
+            all_open = false;
+        }
+    }
+    if all_open {
+        lambda.fill(0.0);
+        return Ok((0, 0.0));
     }
 
     let nb = 3 * nc;
@@ -203,9 +242,9 @@ pub fn solve_contact_step(
                 max_norm = a;
             }
         }
-        final_res = max_diff;
+        final_res = max_diff * ws.inv_relax;
 
-        if max_diff <= config.abs_tol + config.rel_tol * max_norm {
+        if final_res <= config.abs_tol + config.rel_tol * max_norm {
             return Ok((iter, final_res));
         }
     }
