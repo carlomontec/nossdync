@@ -7,6 +7,9 @@ pub mod gen_alpha;
 pub mod integrator;
 pub mod model;
 pub mod nonlinear;
+pub mod npz;
+pub mod plot;
+pub mod report;
 pub mod sparse;
 pub mod sweep;
 
@@ -18,9 +21,9 @@ pub use calculix::{
     CalculixFeModel,
 };
 pub use case::{
-    load_case_file, run_case_file, CaseCmsSpec, CaseContactGroup, CaseEigensolverKind,
-    CaseForcingSpec, CaseInput, CaseIntegrationSpec, CaseOutputSpec, CaseRunReport,
-    CaseSolverKind, CaseSpec, ForcingWaveform, FrequencySpec, TimeStepSpec,
+    load_case_file, plot_case_file, run_case_file, CaseCmsSpec, CaseContactGroup,
+    CaseEigensolverKind, CaseForcingSpec, CaseInput, CaseIntegrationSpec, CaseOutputSpec,
+    CaseRunReport, CaseSolverKind, CaseSpec, ForcingWaveform, FrequencySpec, TimeStepSpec,
 };
 pub use cms::{
     build_massless_boundary_cms, CmsConfig, CmsRom, ContactNodeSpec, DampingModel,
@@ -39,6 +42,12 @@ pub use model::{
 pub use nonlinear::{
     CubicSpring, ElementState, LocalNonlinearElement, PenaltyContact3D, UnilateralPenalty,
 };
+pub use npz::{MonitorSeries, SignalArchive};
+pub use plot::{
+    render_plot, render_plots, AggregationMode, PhaseColorMap, PlotComponent, PlotKind,
+    PlotQuantity, PlotSpec,
+};
+pub use report::{run_cgx_fbd_screenshots, write_markdown_report, CgxFbdSpec};
 pub use sparse::{
     CooMatrix, CscMatrix, CsrMatrix, DenseCholeskyBackend, DenseEigenSolver, DenseLuBackend,
     EigenSolution, FaerSparseBackend, GeneralizedEigensolver, MatrixSymmetry,

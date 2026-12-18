@@ -15,5 +15,7 @@ description = "Non-smooth structural dynamics with unilateral frictional contact
 [workspace.dependencies]
 faer = "0.21"
 nalgebra = "0.33"
+plotters = { version = "0.3", default-features = false, features = ["bitmap_backend", "bitmap_encoder", "ab_glyph", "ttf", "line_series"] }
 rayon = "1"
 thiserror = "2"
+toml = "0.8"

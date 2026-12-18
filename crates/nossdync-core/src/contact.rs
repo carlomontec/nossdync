@@ -27,7 +27,7 @@ pub struct ContactSolverConfig {
 impl Default for ContactSolverConfig {
     fn default() -> Self {
         Self {
-            method: ContactSolverMethod::ProjectedGaussSeidel,
+            method: ContactSolverMethod::ProjectedJacobi,
             relaxation: 1.0,
             abs_tol: 1e-10,
             rel_tol: 1e-8,

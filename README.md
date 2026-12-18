@@ -8,7 +8,7 @@ Authored by **Dr. Carlo Monjaraz-Tec** under the Apache-2.0 License.
 
 ## Scientific Foundation & Positioning
 
-`nossdync` is inspired by and endorses [`NLstep`](https://github.com/maltekrack/NLstep) (Krack & Gross; [arXiv:2612.18199](https://arxiv.org/abs/2612.18199)) and builds directly on the massless-boundary Component Mode Synthesis formulation introduced in Monjaraz-Tec, Gross, & Krack (2022). Implemented as a self-contained, open-source Apache-2.0 Rust toolchain with no MATLAB runtime or proprietary solver dependencies, `nossdync` pairs directly with open-source CalculiX (`CalculiX-CrunchiX-MultiSolver`, `CalculiX-GraphiX-GLFW`, `calculix-mcp-rs`) while providing zero-allocation time integration, multi-threaded parameter sweeps, declarative JSON case execution, and upcoming Python/MCP interfaces.
+`nossdync` is inspired by and endorses [`NLstep`](https://github.com/maltekrack/NLstep) (Krack & Gross; [arXiv:2612.18199](https://arxiv.org/abs/2612.18199)) and builds directly on the massless-boundary Component Mode Synthesis formulation introduced in Monjaraz-Tec, Gross, & Krack (2022). Implemented as a self-contained, open-source Apache-2.0 Rust toolchain with no MATLAB runtime or proprietary solver dependencies, `nossdync` pairs directly with open-source CalculiX (`CalculiX-CrunchiX-MultiSolver`, `CalculiX-GraphiX-GLFW`, `calculix-mcp-rs`) while providing zero-allocation time integration, multi-threaded parameter sweeps, declarative TOML case execution, and upcoming Python/MCP interfaces.
 
 ## Overview
 
@@ -28,7 +28,7 @@ Authored by **Dr. Carlo Monjaraz-Tec** under the Apache-2.0 License.
 ```bash
 cargo test --workspace
 cargo run --release -p nossdync-cli
-cargo run --release -p nossdync-cli -- run examples/cantilever_beam/case.json
+cargo run --release -p nossdync-cli -- run examples/cantilever_beam/case.toml
 ```
 
 ## References

@@ -1,0 +1,318 @@
+# ==============================================================================
+# nossdync Introductory Example: 3D Steel Cantilever Beam + Frictional Floor
+# ==============================================================================
+#
+# Model overview (SI units: meters, kilograms, seconds, Newtons):
+#   - Main beam: 5,760 quadratic reduced-integration brick elements (C3D20R),
+#     29,217 nodes, L = 0.20 m (X), b = 0.02 m (Y), h = 0.005 m (Z), clamped at
+#     x = 0 (NFIXED). C3D20R eliminates shear locking and reproduces the
+#     analytical ~101 Hz 1st bending frequency.
+#   - Tip contact probe: 12 linear brick elements (C3D8, 40 nodes) tied to the
+#     bottom of the beam tip via CalculiX *TIE (MPCs). Using linear elements on
+#     the contact patch avoids negative consistent corner loads from quadratic faces.
+#   - Contact interface: 20 bottom probe nodes (NCONTACT) separated from a
+#     rigid frictional floor (mu = 0.3) by an initial normal gap g0 = 0.25 mm.
+#   - Excitation: 400 N oblique harmonic load at the top tip node (NLOAD) at
+#     the 1st free bending frequency, tilted 30 degrees from vertical (Z) toward
+#     the lateral planar bending direction (Y): 346.41 N in Z + 200.0 N in Y.
+#
+# How the FE matrices were exported from CalculiX:
+#   In beam.inp, `*STEP` + `*FREQUENCY, SOLVER=MATRIXSTORAGE` instructs
+#   CalculiX to decascade all *BOUNDARY and *TIE MPCs and write the active
+#   stiffness (`beam.sti`), mass (`beam.mas`), and DOF map (`beam.dof`).
+#
+# How to run this case:
+#   cargo run --release -p nossdync-cli -- run examples/cantilever_beam/case.toml
+#
+# ==============================================================================
+
+# Identifier used in console output and the .frd header (`1C<job_name>`).
+job_name = "cantilever_beam"
+
+
+# ------------------------------------------------------------------------------
+# [input] — Finite-Element Mesh and System Matrices
+# ------------------------------------------------------------------------------
+# All paths are resolved relative to the directory containing this case.toml.
+# Alternative: provide `json = "beam.json"` for CalculiX-CrunchiX-MultiSolver
+# JSON exports instead of the four separate CalculiX files below.
+[input]
+inp = "beam.inp"   # CalculiX deck (.inp/.msh/.nam): nodes, elements, sets, *BOUNDARY
+dof = "beam.dof"   # Active DOF ordering (`node.dir` pairs matching matrix rows/cols)
+sti = "beam.sti"   # Sparse global stiffness matrix K (N/m)
+mas = "beam.mas"   # Sparse global mass matrix M (kg)
+
+
+# ------------------------------------------------------------------------------
+# [cms] — MacNeal Massless-Boundary Component Mode Synthesis (CMS_ROM)
+# ------------------------------------------------------------------------------
+# Reduces the full FE model (87,180 active DOFs -> n_modes internal + 3*nc boundary)
+# using free-interface normal modes and static residual flexibility G_res_bb
+# (Monjaraz-Tec, Gross, & Krack, 2022). Boundary DOFs carry zero mass,
+# suppressing spurious impact oscillations while preserving exact static
+# boundary compliance.
+[cms]
+# Number of lowest-frequency free-interface normal modes to retain (n_m).
+# Must satisfy 1 <= n_modes <= (n_active_dofs - 3 * n_contacts).
+n_modes = 15
+
+# Shift sigma [(rad/s)^2] for shift-invert generalized eigenproblem (K - sigma*M).
+# Keep 0.0 for constrained structures; for free-free bodies with rigid-body
+# modes, a negative shift is chosen automatically if shift = 0.0.
+shift = 0.0
+
+# Eigenvalue threshold (scaled by max eigenvalue) below which a free-interface
+# mode is treated as a rigid-body mode (omega = 0) and handled via inertia relief.
+# Optional; defaults to 1e-6.
+rbm_tol = 1e-6
+
+# Sparse direct factorization backend used for K * Psi_att = E_b and shift-invert:
+#   - "faer"           : Pure-Rust supernodal AMD + Rayon multi-threaded LLT/LU (recommended)
+#   - "sparse_ldlt"    : Pure-Rust RCM + simplicial LDLT
+#   - "dense_cholesky" : Reference dense Cholesky (small models only)
+solver = "faer"
+
+# Generalized eigensolver backend for K * Phi = M * Phi * Omega^2:
+#   - "shift_invert_lanczos" : Sparse shift-invert Lanczos with M-reorthogonalization
+#   - "dense"                : Reference dense eigensolver (small models only)
+eigensolver = "shift_invert_lanczos"
+
+
+# [cms.damping] — Viscous damping model for the reduced internal coordinates
+# Supported types:
+#   - { type = "none" }
+#   - { type = "modal", zeta = 0.01 }            # D_ii = diag(2 * zeta * omega_k)
+#   - { type = "rayleigh", alpha = ..., beta = ... } # D_ii = alpha*I + beta*Omega^2
+[cms.damping]
+type = "modal"
+zeta = 0.01        # 1% modal damping ratio on all retained free-interface modes
+
+
+# ------------------------------------------------------------------------------
+# [[contacts]] — 3D Signorini-Coulomb Contact Interfaces
+# ------------------------------------------------------------------------------
+# Each `[[contacts]]` block defines a group of contact nodes sharing the same
+# local frame and friction parameters. You can repeat `[[contacts]]` for
+# multiple patches or spatially varying gaps/normals.
+[[contacts]]
+# Node set name from beam.inp (case-insensitive). Alternatively, specify an
+# explicit list of node IDs: `nodes = [10001, 10003, ...]`.
+nset = "NCONTACT"
+
+# Outward contact normal vector in global Cartesian coordinates (auto-normalized).
+# Positive normal displacement q_n corresponds to gap opening (+Z moves away
+# from the floor below the beam).
+normal = [0.0, 0.0, 1.0]
+
+# Optional first tangent vector in the contact plane (`tangent1 = [1.0, 0.0, 0.0]`).
+# If omitted, an orthonormal [normal, tangent1, tangent2] frame is built automatically.
+
+# Coulomb dry friction coefficient mu >= 0 (0.0 = frictionless Signorini contact).
+friction_coeff = 0.3
+
+# Static normal compressive preload N_0 >= 0 (N). Dynamic reaction lambda_n is
+# measured relative to this preload so total normal force is (lambda_n + N_0) >= 0.
+preload_normal = 0.0
+
+# Initial normal clearance g_0 (m) between the undeformed structure and the
+# rigid floor. Contact activates when q_n + g_0 <= 0 (i.e. q_n <= -0.25 mm).
+initial_gap = 0.00025
+
+
+# ------------------------------------------------------------------------------
+# [[forcing]] — External Mechanical Excitation
+# ------------------------------------------------------------------------------
+# Repeat `[[forcing]]` to combine multiple point loads or waveforms. All forcing
+# vectors are pre-projected onto the MacNeal basis R^T * f_full once at startup.
+[[forcing]]
+# Vertical (Z) component of 400 N load tilted 30 deg toward Y: 400 * cos(30 deg) = 346.41 N
+type = "harmonic"
+
+# Target node set (`nset`) or explicit node list (`nodes = [...]`). If multiple
+# nodes are in the set, the total `amplitude` is distributed evenly across them.
+nset = "NLOAD"
+
+# Global translational DOF index to load: 1 = X, 2 = Y, 3 = Z.
+dof = 3
+
+# Peak force amplitude (N).
+amplitude = 346.41
+
+# Excitation frequency in Hz, or "auto_f<k>" (e.g. "auto_f1", "auto_f2", "auto_f3")
+# to excite at the k-th non-rigid free-interface natural frequency of the MacNeal ROM.
+frequency_hz = "auto_f1"
+
+# Optional multiplier when using `frequency_hz = "auto_f1"` (e.g. 1.05 = +5% above f1)
+# and optional phase shift in radians:
+# frequency_ratio = 1.0
+# phase_rad = 0.0
+
+[[forcing]]
+# Lateral (Y, planar bending) component of 400 N load at 30 deg: 400 * sin(30 deg) = 200.0 N
+type = "harmonic"
+nset = "NLOAD"
+dof = 2
+amplitude = 200.0
+frequency_hz = "auto_f1"
+
+
+# ------------------------------------------------------------------------------
+# [integration] — Non-Smooth Leapfrog Time Stepping & Contact Solver
+# ------------------------------------------------------------------------------
+# Semi-explicit staggered-grid leapfrog for the internal dynamics paired with an
+# implicit Augmented Lagrangian contact solve at each integer time level.
+[integration]
+# Total simulation duration: either `n_periods` (in cycles of the primary
+# harmonic excitation frequency) or explicit `t_end` (in seconds).
+# 2000 periods at ~101 Hz (~19.8 s) reaches steady-state / quasi-steady-state.
+n_periods = 2000
+# t_end = 0.05
+
+# Fixed time step dt (s), or "auto" to compute:
+#   dt = cfl_factor / omega_max_red
+# from the highest angular eigenfrequency `omega_max_red` of the reduced MacNeal
+# CMS system (here f_max ~ 54.0 kHz => 2 / omega_max_red ~ 5.89e-6 s).
+# For explicit leapfrog stability, dt must satisfy dt < 2 / omega_max_red.
+# You can also set an explicit numeric dt (e.g. `dt = 1.0e-6`) and an optional
+# upper cap `max_dt` when using `dt = "auto"`.
+dt = "auto"
+
+# Stability safety factor used when `dt = "auto"` (must be < 2.0; 0.4 is conservative).
+cfl_factor = 0.4
+
+# Signal archive (.npz) sampling density:
+#   - `samples_per_period` : samples recorded per excitation cycle (200 => 400k samples over 2000 periods)
+#   - `n_samples`          : alternative fixed total sample count across the run
+#   - `sample_stride`      : explicit integration step stride (1 = save every step)
+samples_per_period = 200
+
+
+# [integration.contact_solver] — Implicit 3D Signorini-Coulomb Fixed-Point Solver
+[integration.contact_solver]
+# Iterative projection method for -(G * lambda + c) in N_C(lambda):
+#   - "pjor" : Projected Jacobi Over-Relaxation (simultaneous gemv + Studer Gershgorin bound; default)
+#   - "psor" : Projected Successive Over-Relaxation (Gauss-Seidel; sequential)
+method = "pjor"
+
+# Multiplier on the Studer (2009) Gershgorin row-sum estimate for the Augmented
+# Lagrangian parameter epsilon_AL. Traditionally relaxation is in 0.5 to 1.0,
+# though with the massless-boundary method values up to 3.0 have been
+# empirically tested (1.0 is the conservative default).
+relaxation = 2.0
+
+# Maximum fixed-point iterations per time step before reporting non-convergence.
+max_iter = 2000
+
+# Convergence tolerances on the relaxation-normalized fixed-point update:
+#   max_diff / relaxation <= abs_tol + rel_tol * ||lambda||_inf
+tol = 1e-8      # Shorthand for abs_tol (can also set `abs_tol` and `rel_tol` separately)
+
+
+# ------------------------------------------------------------------------------
+# [output] — Binary Signals (.npz), Visualization (.frd), and Optional CSV
+# ------------------------------------------------------------------------------
+[output]
+# Compact binary NumPy archive (.npz) storing `time.npy`, `energy.npy`,
+# `contact_disp_local.npy`, `contact_gap_n.npy`, `contact_force_local.npy`,
+# and `monitor_<name>_{disp,vel}.npy` for each selected monitor set.
+# Readable directly in Python (`np.load`), Julia (`NPZ.jl`), or `nossdync-cli plot`.
+npz = "results.npz"
+
+# Node sets from beam.inp to record full 3D displacement & velocity histories
+# in the .npz archive (use ["ALL"] to record every node in the mesh).
+monitor_nsets = ["NLOAD", "NCONTACT"]
+
+# Optional explicit list of individual node IDs to record as "CUSTOM":
+# monitor_nodes = [312, 10001]
+
+# Optional 3D result file compatible with CalculiX-GraphiX-GLFW (`cgx_glfw`).
+# Decoupled from the full .npz signal archive: exports `frd_snapshots` frames
+# uniformly sampled across either the full run or `frd_period_range`.
+# Omit or comment out when only signal analysis is needed.
+frd = "beam_nossdync.frd"
+frd_snapshots = 30
+frd_period_range = [1998.0, 2000.0]
+
+# Include contact reaction forces (`FORC` block) in the .frd file.
+include_forces = true
+
+# Include nodal velocities (`VELO` block) in the .frd file.
+include_velocities = false
+
+# Optional CSV summary of contact kinematics and total reactions per frame:
+# columns `time,min_q_n,sum_fn,sum_ft`.
+csv_summary = "contact_history.csv"
+
+# Automated Markdown engineering report combining setup, metrics, CGX 3D
+# model/mesh screenshots, and all rendered plots.
+report = "report.md"
+
+# CalculiX GraphiX batch screenshot mode:
+#   - "auto"         : auto-generate an .fbd script for mesh, sets, and .frd contour
+#   - "custom.fbd"   : run a custom .fbd script in this directory and collect hcpy_*.png
+cgx_fbd = "auto"
+
+
+# ------------------------------------------------------------------------------
+# [[plots]] — High-DPI PNG Post-Processing Plots (Pure-Rust `plotters`)
+# ------------------------------------------------------------------------------
+# Plots are generated automatically after `nossdync-cli run case.toml`, or
+# independently without re-running the solver via:
+#   cargo run --release -p nossdync-cli -- plot examples/cantilever_beam/results.npz examples/cantilever_beam/case.toml
+
+[[plots]]
+kind = "time_series"
+quantity = "disp"                # "disp" | "vel" | "force_n" | "force_t" | "gap" | "energy" | "contact_activity" | "contact_forces"
+monitor = "NLOAD"                # Monitor set name (or "ALL")
+component = "z"                  # Global: "x" | "y" | "z" | "mag"; Local: "n" | "t1" | "t2" | "t_mag"
+mode = "each"                    # "each" | "sum" | "mean" | "envelope"
+title = "Cantilever Tip Z Displacement (Full 2000 Periods)"
+ylabel = "Z Displacement (m)"
+output = "plots/tip_disp_z_full.png"
+
+[[plots]]
+kind = "time_series"
+quantity = "disp"
+monitor = "NLOAD"
+component = "z"
+mode = "each"
+period_range = [1990.0, 2000.0]
+title = "Cantilever Tip Z Displacement (Steady-State Zoom)"
+ylabel = "Z Displacement (m)"
+output = "plots/tip_disp_z_zoom.png"
+
+[[plots]]
+kind = "time_series"
+quantity = "disp"
+monitor = "NLOAD"
+component = "y"
+mode = "each"
+period_range = [1990.0, 2000.0]
+title = "Cantilever Tip Y Displacement (Lateral Bending Zoom)"
+ylabel = "Y Displacement (m)"
+output = "plots/tip_disp_y_zoom.png"
+
+[[plots]]
+kind = "time_series"
+quantity = "contact_activity"
+period_range = [1970.0, 2000.0]
+title = "Contact Activity (Periods 1970-2000)"
+output = "plots/contact_activity_zoom.png"
+
+[[plots]]
+kind = "time_series"
+quantity = "contact_forces"
+period_range = [1970.0, 2000.0]
+title = "Normal & Tangential Contact Forces (Periods 1970-2000)"
+ylabel = "Contact Force (N)"
+output = "plots/contact_forces_zoom.png"
+
+[[plots]]
+kind = "phase_portrait"          # Velocity vs. displacement (strictly 1 node + 1 DOF)
+monitor = "NLOAD"
+node = 29133                     # Single node ID in NLOAD
+component = "z"                  # Single DOF: "x" | "y" | "z"
+period_range = [1990.0, 2000.0]
+colormap = "parula"              # "parula" | "viridis" | "plasma" | "cubehelix" | "solid"
+title = "Cantilever Tip Z Steady-State Phase Portrait (Node 29133)"
+output = "plots/tip_phase_z_steady.png"

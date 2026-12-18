@@ -410,5 +410,126 @@ fn run_declarative_case_json() {
     assert!(dir.join("out.frd").exists());
     assert!(dir.join("out.csv").exists());
 
+    // Also verify TOML with comments produces identical results.
+    let case_toml = r#"
+# Declarative TOML test case
+job_name = "test_case_toml"
+
+[input]
+inp = "m.inp"
+dof = "m.dof"
+sti = "m.sti"
+mas = "m.mas"
+
+[cms]
+n_modes = 1
+
+[[contacts]]
+nset = "NCONT"
+normal = [1.0, 0.0, 0.0]
+friction_coeff = 0.2
+initial_gap = 0.001
+
+[[forcing]]
+type = "constant"
+nset = "NLOAD"
+dof = 1
+amplitude = -10.0
+
+[integration]
+t_end = 0.2
+dt = "auto"
+cfl_factor = 0.4
+n_frames = 20
+
+[output]
+frd = "out_toml.frd"
+csv_summary = "out_toml.csv"
+"#;
+    let toml_path = dir.join("case.toml");
+    fs::write(&toml_path, case_toml).unwrap();
+    let report_toml = nossdync_core::run_case_file(&toml_path).unwrap();
+    assert_eq!(report_toml.job_name, "test_case_toml");
+    assert!((report_toml.peak_normal_force - report.peak_normal_force).abs() < 1e-12);
+    assert!(dir.join("out_toml.frd").exists());
+    assert!(dir.join("out_toml.csv").exists());
+
+    // Verify .npz, auto_f1, psor, monitor_nsets, [[plots]], and standalone plot_case_file.
+    let case_npz_toml = r#"
+job_name = "test_npz_plots"
+
+[input]
+inp = "m.inp"
+dof = "m.dof"
+sti = "m.sti"
+mas = "m.mas"
+
+[cms]
+n_modes = 1
+
+[[contacts]]
+nset = "NCONT"
+normal = [1.0, 0.0, 0.0]
+friction_coeff = 0.2
+initial_gap = 0.001
+
+[[forcing]]
+type = "harmonic"
+nset = "NLOAD"
+dof = 1
+amplitude = 10.0
+frequency_hz = 5.0
+
+[integration]
+t_end = 0.1
+dt = "auto"
+cfl_factor = 0.4
+n_frames = 40
+
+[integration.contact_solver]
+method = "psor"
+
+[output]
+npz = "signals.npz"
+monitor_nsets = ["NCONT", "NLOAD"]
+
+[[plots]]
+kind = "time_series"
+quantity = "disp"
+monitor = "NCONT"
+component = "x"
+mode = "each"
+output = "p_disp.png"
+
+[[plots]]
+kind = "phase_portrait"
+monitor = "NCONT"
+node = 1
+component = "x"
+output = "p_phase.png"
+"#;
+    let npz_case_path = dir.join("case_npz.toml");
+    fs::write(&npz_case_path, case_npz_toml).unwrap();
+    let rep2 = nossdync_core::run_case_file(&npz_case_path).unwrap();
+    let npz_path = dir.join("signals.npz");
+    assert!(npz_path.exists());
+    assert!(dir.join("p_disp.png").exists());
+    assert!(dir.join("p_phase.png").exists());
+    assert_eq!(rep2.plot_paths.len(), 2);
+
+    // Round-trip SignalArchive::read_npz
+    let arch = nossdync_core::SignalArchive::read_npz(&npz_path).unwrap();
+    assert_eq!(arch.time.len(), rep2.n_frames);
+    assert!(arch.monitors.contains_key("NCONT"));
+    assert!(arch.monitors.contains_key("NLOAD"));
+
+    // Standalone post-processing from .npz
+    fs::remove_file(dir.join("p_disp.png")).unwrap();
+    fs::remove_file(dir.join("p_phase.png")).unwrap();
+    let replots = nossdync_core::plot_case_file(&npz_path, &npz_case_path).unwrap();
+    assert_eq!(replots.len(), 2);
+    assert!(dir.join("p_disp.png").exists());
+    assert!(dir.join("p_phase.png").exists());
+
     let _ = fs::remove_dir_all(&dir);
 }

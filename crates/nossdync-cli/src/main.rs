@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use nalgebra::{DMatrix, DVector};
 use nossdync_core::{
-    integrate_leapfrog, run_case_file, ContactElement, LeapfrogConfig, MasslessBoundaryModel,
-    StaticNormalGap, ZeroForcing,
+    integrate_leapfrog, plot_case_file, run_case_file, ContactElement, LeapfrogConfig,
+    MasslessBoundaryModel, StaticNormalGap, ZeroForcing,
 };
 
 fn build_bouncing_bar(n_elem: usize) -> MasslessBoundaryModel {
@@ -157,15 +157,31 @@ fn run_case(path: &Path) {
         "  Peak normal / tangential force:  {:.2} N / {:.2} N",
         report.peak_normal_force, report.peak_tangential_force
     );
+    if let Some(ref npz) = report.npz_path {
+        println!(
+            "  Exported .npz ({} samples):     {}",
+            report.n_frames,
+            npz.display()
+        );
+    }
     if let Some(ref frd) = report.frd_path {
         println!(
-            "  Exported .frd ({} frames):       {}",
-            report.n_frames,
+            "  Exported .frd ({} snapshots):   {}",
+            report.n_frd_snapshots,
             frd.display()
         );
     }
     if let Some(ref csv) = report.csv_path {
         println!("  Exported .csv summary:           {}", csv.display());
+    }
+    for p in &report.plot_paths {
+        println!("  Rendered plot:                   {}", p.display());
+    }
+    for p in &report.cgx_image_paths {
+        println!("  Captured CGX screenshot:         {}", p.display());
+    }
+    if let Some(ref rep) = report.report_path {
+        println!("  Generated report:                {}", rep.display());
     }
 }
 
@@ -174,12 +190,30 @@ fn main() {
     match args.next().as_deref() {
         Some("run") => {
             let case_path = args.next().unwrap_or_else(|| {
-                eprintln!("Usage: nossdync-cli run <case.json>");
+                eprintln!("Usage: nossdync-cli run <case.toml>");
                 std::process::exit(2);
             });
             run_case(Path::new(&case_path));
         }
-        Some("cantilever") => run_case(Path::new("examples/cantilever_beam/case.json")),
+        Some("plot") => {
+            let npz_path = args.next().unwrap_or_else(|| {
+                eprintln!("Usage: nossdync-cli plot <results.npz> <case.toml>");
+                std::process::exit(2);
+            });
+            let case_path = args.next().unwrap_or_else(|| {
+                eprintln!("Usage: nossdync-cli plot <results.npz> <case.toml>");
+                std::process::exit(2);
+            });
+            let paths = plot_case_file(Path::new(&npz_path), Path::new(&case_path))
+                .unwrap_or_else(|e| {
+                    eprintln!("Error plotting {}: {e}", npz_path);
+                    std::process::exit(1);
+                });
+            for p in paths {
+                println!("Rendered plot: {}", p.display());
+            }
+        }
+        Some("cantilever") => run_case(Path::new("examples/cantilever_beam/case.toml")),
         _ => run_bouncing_bar(),
     }
 }

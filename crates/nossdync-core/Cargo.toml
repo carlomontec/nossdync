@@ -9,5 +9,7 @@ description.workspace = true
 [dependencies]
 faer.workspace = true
 nalgebra.workspace = true
+plotters.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
+toml.workspace = true

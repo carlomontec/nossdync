@@ -2,9 +2,16 @@
 .DS_Store
 .agents/
 *.frd
+*.npz
+*.sti
+*.mas
+*.dof
+*.csv
 *.cvg
 *.dat
 *.sta
 *.12d
-contact_history.csv
+_nossdync_*.fbd
+hcpy_*.png
 examples/cantilever_beam/beam.json
+examples/**/*.png
