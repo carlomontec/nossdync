@@ -1,0 +1,145 @@
+# ==============================================================================
+# nossdync FBD-First Worksheet: 3D Steel Cantilever Beam (48,093 Nodes)
+# ==============================================================================
+#
+# Built with CalculiX GraphiX (build_mesh.fbd) + CalculiX matrix export:
+#   - Main beam: 10,080 quadratic reduced-integration brick elements (C3D20R),
+#     48,053 nodes, L = 0.20 m (X), b = 0.02 m (Y), h = 0.010 m (Z) (L/h = 20),
+#     strictly rectangular cross-section clamped at x = 0 (Nfix).
+#   - Tip contact probe: 12 linear brick elements (C3D8, 40 nodes) tied to the
+#     bottom of the beam tip via CalculiX *TIE (MPCs).
+#   - Contact interface: 20 bottom probe nodes (Ncontact) separated from a
+#     rigid frictional floor (mu = 0.3) by an initial normal gap g0 = 0.25 mm.
+#   - Excitation: 400 N oblique harmonic load at the top tip node (Nload, 39454)
+#     at the 1st free bending frequency, tilted 30 deg from vertical (Z) toward
+#     the lateral planar bending direction (Y): 346.41 N in Z + 200.0 N in Y.
+#
+# How to regenerate mesh & matrices:
+#   cgx_glfw -bg build_mesh.fbd
+#   ccx beam
+#
+# How to run this worksheet:
+#   ./target/release/nossdync-cli run examples/cantilever_fbd/case.toml
+#
+# ==============================================================================
+
+job_name = "cantilever_fbd"
+
+[input]
+inp = "beam.inp"
+dof = "beam.dof"
+sti = "beam.sti"
+mas = "beam.mas"
+
+[cms]
+n_modes = 15
+shift = 0.0
+rbm_tol = 1e-6
+solver = "faer"
+eigensolver = "shift_invert_lanczos"
+
+[cms.damping]
+type = "modal"
+zeta = 0.01
+
+[[contacts]]
+nset = "Ncontact"
+normal = [0.0, 0.0, 1.0]
+friction_coeff = 0.3
+preload_normal = 0.0
+initial_gap = 0.00025
+
+[[forcing]]
+type = "harmonic"
+nset = "Nload"
+dof = 3
+amplitude = 346.41
+frequency_hz = "auto_f1"
+
+[[forcing]]
+type = "harmonic"
+nset = "Nload"
+dof = 2
+amplitude = 200.0
+frequency_hz = "auto_f1"
+
+[integration]
+n_periods = 2000
+dt = "auto"
+cfl_factor = 0.4
+samples_per_period = 200
+
+[integration.contact_solver]
+method = "pjor"
+relaxation = 2.0
+max_iter = 2000
+tol = 1e-8
+
+[output]
+npz = "results.npz"
+monitor_nsets = ["Nload", "Ncontact"]
+frd = "beam_nossdync.frd"
+frd_snapshots = 20
+frd_period_range = [1998.0, 2000.0]
+include_forces = true
+include_velocities = false
+csv_summary = "contact_history.csv"
+report = "report.md"
+cgx_fbd = "auto"
+
+[[plots]]
+kind = "time_series"
+quantity = "disp"
+monitor = "Nload"
+component = "z"
+mode = "each"
+title = "Cantilever Tip Z Displacement (Full 2000 Periods)"
+ylabel = "Z Displacement (m)"
+output = "plots/tip_disp_z_full.png"
+
+[[plots]]
+kind = "time_series"
+quantity = "disp"
+monitor = "Nload"
+component = "z"
+mode = "each"
+period_range = [1990.0, 2000.0]
+title = "Cantilever Tip Z Displacement (Steady-State Zoom)"
+ylabel = "Z Displacement (m)"
+output = "plots/tip_disp_z_zoom.png"
+
+[[plots]]
+kind = "time_series"
+quantity = "disp"
+monitor = "Nload"
+component = "y"
+mode = "each"
+period_range = [1990.0, 2000.0]
+title = "Cantilever Tip Y Displacement (Lateral Bending Zoom)"
+ylabel = "Y Displacement (m)"
+output = "plots/tip_disp_y_zoom.png"
+
+[[plots]]
+kind = "time_series"
+quantity = "contact_activity"
+period_range = [1970.0, 2000.0]
+title = "Contact Activity (Periods 1970-2000)"
+output = "plots/contact_activity_zoom.png"
+
+[[plots]]
+kind = "time_series"
+quantity = "contact_forces"
+period_range = [1970.0, 2000.0]
+title = "Normal & Tangential Contact Forces (Periods 1970-2000)"
+ylabel = "Contact Force (N)"
+output = "plots/contact_forces_zoom.png"
+
+[[plots]]
+kind = "phase_portrait"
+monitor = "Nload"
+node = 39454
+component = "z"
+period_range = [1990.0, 2000.0]
+colormap = "parula"
+title = "Cantilever Tip Z Steady-State Phase Portrait (Node 39454)"
+output = "plots/tip_phase_z_steady.png"

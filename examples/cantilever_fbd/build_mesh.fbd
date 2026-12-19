@@ -1,0 +1,89 @@
+# Parametric 3D Steel Cantilever Beam (C3D20R, ~48k nodes) + Linear Contact Probe (C3D8, 40 nodes)
+# Run: cgx_glfw -bg build_mesh.fbd
+valu L1 0.06666667
+valu L2 0.13333333
+valu L3 0.20
+valu B 0.02
+valu H 0.010
+valu PX0 0.1875
+valu PZ0 -0.002
+
+# 1. Main beam in 3 axial blocks (3 x 40 x 14 x 6 = 10,080 C3D20R elements)
+pnt p1a 0 0 0
+pnt p2a L1 0 0
+pnt p3a L1 B 0
+pnt p4a 0 B 0
+line la1 p1a p2a 80
+line la2 p2a p3a 28
+line la3 p3a p4a 80
+line la4 p4a p1a 28
+surf sa1 blend la1 la2 la3 la4
+
+pnt p2b L2 0 0
+pnt p3b L2 B 0
+line lb1 p2a p2b 80
+line lb2 p2b p3b 28
+line lb3 p3b p3a 80
+surf sb1 blend lb1 lb2 lb3 la2
+
+pnt p2c L3 0 0
+pnt p3c L3 B 0
+line lc1 p2b p2c 80
+line lc2 p2c p3c 28
+line lc3 p3c p3b 80
+surf sc1 blend lc1 lc2 lc3 lb2
+
+seta base s sa1 sb1 sc1
+swep base top tra 0 0 H 12
+merg n all
+seta beam se all
+comp beam do
+elty beam he20r
+mesh beam
+
+# 2. Linear C3D8 tip contact probe (3 x 4 x 1 divisions)
+pnt pp1 PX0 0 0
+pnt pp2 L3 0 0
+pnt pp3 L3 B 0
+pnt pp4 PX0 B 0
+line lp1 pp1 pp2 3
+line lp2 pp2 pp3 4
+line lp3 pp3 pp4 3
+line lp4 pp4 pp1 4
+surf sp1 blend lp1 lp2 lp3 lp4
+seta pbase s sp1
+swep pbase pbot tra 0 0 PZ0 1
+seta probe se all
+setr probe p beam
+setr probe l beam
+setr probe s beam
+setr probe b beam
+setr probe n beam
+setr probe e beam
+comp probe do
+elty probe he8
+mesh probe
+
+# 3. Node & surface sets for CalculiX
+comp beam do
+comp probe do
+seta alln n all
+enq alln fix rec 0 _ _ 1e-5 a
+enq alln load rec L3 0.01 H 1e-5 a
+enq alln contact rec _ _ PZ0 1e-5 a
+
+seta ptop s sp1
+comp ptop do
+seta tipbot s sc1
+comp tipbot do
+comp tipbot f
+
+# 4. Export Abaqus/CalculiX mesh, sets, and surface
+send all abq
+send beam abq nam
+send probe abq nam
+send fix abq nam
+send load abq nam
+send contact abq nam
+send ptop abq nam
+send tipbot abq sur

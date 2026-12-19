@@ -6,6 +6,9 @@
 *.sti
 *.mas
 *.dof
+*.msh
+*.nam
+*.sur
 *.csv
 *.cvg
 *.dat
@@ -13,5 +16,5 @@
 *.12d
 _nossdync_*.fbd
 hcpy_*.png
-examples/cantilever_beam/beam.json
+examples/**/beam.json
 examples/**/*.png
